@@ -342,6 +342,9 @@ async function tgRetry(method, body) {
   for (let attempt = 0; attempt < 4; attempt++) {
     try { return await tg(method, body); }
     catch (err) {
+      // Обрив мережі (fetch failed — запит не дійшов до Telegram): одна повторна спроба через 1.5 с.
+      const netFail = err instanceof TypeError && /fetch failed/i.test(err.message);
+      if (netFail && attempt === 0) { await new Promise(r => setTimeout(r, 1500)); continue; }
       if (!err.retryAfter || attempt === 3) throw err;
       await new Promise(r => setTimeout(r, (err.retryAfter + 0.5) * 1000));
     }
