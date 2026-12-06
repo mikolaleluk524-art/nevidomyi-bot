@@ -715,6 +715,11 @@ async function onPreCheckout(query) {
     await tg("answerPreCheckoutQuery", { pre_checkout_query_id: query.id, ok: !error, ...(error ? { error_message: tr(query.from.id, error) } : {}) });
     return;
   }
+  if (kind === "spin") {
+    const error = query.currency !== "XTR" || query.total_amount !== SPIN_STARS ? "Ціна змінилась." : null;
+    await tg("answerPreCheckoutQuery", { pre_checkout_query_id: query.id, ok: !error, ...(error ? { error_message: tr(query.from.id, error) } : {}) });
+    return;
+  }
   if (kind === "hint") {
     const error = query.currency !== "XTR" || query.total_amount !== HINT_STARS ? "Ціна змінилась." : hintCheck(String(query.from.id), target);
     await tg("answerPreCheckoutQuery", { pre_checkout_query_id: query.id, ok: !error, ...(error ? { error_message: tr(query.from.id, error) } : {}) });
@@ -735,6 +740,7 @@ async function onPaid(id, pay) {
   const [kind, target] = String(pay.invoice_payload).split(":");
   if (kind === "reveal" || kind === "back") { ensure(id); return onMicroPaid(id, pay, kind, target); }
   if (kind === "hint") { ensure(id); return onHintPaid(id, pay, target); }
+  if (kind === "spin") { ensure(id); return onSpinPaid(id, pay); }
   if (kind === "likes") { ensure(id); return onLikesPaid(id, pay); }
   const plan = planOf(pay.invoice_payload);
   ensure(id);
@@ -1165,23 +1171,59 @@ function spinPrize(value) {
   if (value % 4 === 0) return { roses: 2, aims: 1, hours: 0, text: "✨ Непогано!\n\n🌹 +2 · 🎯 +1 для гри в бутилочку" };
   return { roses: 1, aims: 0, hours: 0, text: "🌹 +1 троянда для гри в бутилочку" };
 }
+// Платна прокрутка: приз є завжди, мінімум Premium на 3 години. Шанси показуємо чесно.
+export const SPIN_STARS = 15;
+function paidPrize(value) {
+  if (value === 64) return { roses: 10, aims: 3, hours: 168, text: "🎉 ДЖЕКПОТ! 777!\n\n💎 Premium на 7 днів\n🌹 +10 · 🎯 +3" };
+  if ([1, 22, 43].includes(value)) return { roses: 5, aims: 2, hours: 24, text: "🔥 Три однакові!\n\n💎 Premium на 24 години\n🌹 +5 · 🎯 +2" };
+  if (value % 4 === 0) return { roses: 3, aims: 1, hours: 6, text: "✨ Непогано!\n\n💎 Premium на 6 годин\n🌹 +3 · 🎯 +1" };
+  return { roses: 2, aims: 0, hours: 3, text: "💎 Premium на 3 години\n🌹 +2" };
+}
+const SPIN_ODDS = "Платна прокрутка — приз завжди:\n💎 3 год Premium + 🌹2 — 45 з 64\n💎 6 год + 🌹3 🎯1 — 15 з 64\n💎 24 год + 🌹5 🎯2 — 3 з 64\n🎉 777: 7 днів Premium + 🌹10 🎯3 — 1 з 64";
+const paidSpinKb = () => ({ inline_keyboard: [[{ text: `🎰 Ще прокрутка · ${SPIN_STARS}⭐`, callback_data: "spin:buy" }], [{ text: "🍾 До столу", callback_data: "menu:game" }]] });
+
+async function rollAndAward(id, prizeOf) {
+  // Зірки вже сплачено: якщо автомат не відправився, приз однаково видаємо (мінімальний).
+  let value = 2;
+  try { value = Number((await tgRetry("sendDice", { chat_id: id, emoji: "🎰" }))?.dice?.value) || 2; }
+  catch (err) { console.error("[bot] spin dice", err.message); }
+  const prize = prizeOf(value);
+  addWallet(id, prize.roses, prize.aims);
+  if (prize.hours) run("update users set premium_until = max(premium_until, ?) + ? where id = ?", nowSec(), prize.hours * 3600, id);
+  return { value, prize };
+}
+
 export async function spinJackpot(id) {
   const me = one("select adult, banned, status from users where id = ?", id);
   if (!me?.adult || me.banned) return showLobby(id);
   const day = kyivDay();
   if (one("select 1 from spins where user_id = ? and day = ?", id, day)) {
-    return send(id, "🎰 Сьогодні ти вже крутив(ла) автомат.\nНова спроба — завтра після 00:00 🌙\n\nПоки чекаєш — заглянь у гру, там твої 🌹.", { inline_keyboard: [[{ text: "🍾 До столу", callback_data: "menu:game" }]] });
+    return send(id, `🎰 Безкоштовну прокрутку на сьогодні ти вже використав(ла).\nНова — завтра після 00:00 🌙\n\n${SPIN_ODDS}`, paidSpinKb());
   }
+  // Спершу займаємо сьогоднішню спробу (первинний ключ), щоб подвійне натискання не дало двох призів.
+  const fresh = run("insert into spins (user_id, day, value, created_at) values (?, ?, 0, ?) on conflict do nothing", id, day, nowSec());
+  if (!fresh.changes) return;
   const dice = await tgRetry("sendDice", { chat_id: id, emoji: "🎰" });
   const value = Number(dice?.dice?.value) || 2;
-  // Повторне натискання під час анімації не дасть другого призу: первинний ключ (user_id, day).
-  const fresh = run("insert into spins (user_id, day, value, created_at) values (?, ?, ?, ?) on conflict do nothing", id, day, value, nowSec());
-  if (!fresh.changes) return;
+  run("update spins set value = ? where user_id = ? and day = ?", value, id, day);
   const prize = spinPrize(value);
   addWallet(id, prize.roses, prize.aims);
   if (prize.hours) run("update users set premium_until = max(premium_until, ?) + ? where id = ?", nowSec(), prize.hours * 3600, id);
   await new Promise((r) => setTimeout(r, 2200)); // чекаємо, поки барабани зупиняться
-  await send(id, `${prize.text}\n\nНаступна спроба — завтра. Приходь щодня 🎰`, { inline_keyboard: [[{ text: "🍾 Витратити в грі", callback_data: "menu:game" }], [{ text: "🎁 Запросити друга", callback_data: "menu:invite" }]] });
+  await send(id, `${prize.text}\n\nНаступна безкоштовна спроба — завтра. Приходь щодня 🎰`, { inline_keyboard: [[{ text: `🎰 Ще прокрутка · ${SPIN_STARS}⭐`, callback_data: "spin:buy" }], [{ text: "🍾 Витратити в грі", callback_data: "menu:game" }], [{ text: "🎁 Запросити друга", callback_data: "menu:invite" }]] });
+}
+async function buySpin(id) {
+  const me = one("select adult, banned from users where id = ?", id);
+  if (!me?.adult || me.banned) return showLobby(id);
+  await starInvoice(id, "🎰 Прокрутка джекпота", "Приз завжди: мінімум Premium на 3 години. 777 — Premium на 7 днів (1 з 64).", "spin:paid", SPIN_STARS);
+}
+async function onSpinPaid(id, pay) {
+  const fresh = run("insert into payments (charge_id, user_id, payload, stars) values (?, ?, ?, ?) on conflict (charge_id) do nothing", pay.telegram_payment_charge_id, id, pay.invoice_payload, pay.total_amount).changes;
+  if (!fresh) return;
+  if (pay.currency !== "XTR" || pay.total_amount !== SPIN_STARS) return refundStars(id, pay.telegram_payment_charge_id, "Ціна змінилась. Зірки повернено.");
+  const { prize } = await rollAndAward(id, paidPrize);
+  await new Promise((r) => setTimeout(r, 2200));
+  await send(id, `${prize.text}\n\nДякуємо! Premium уже діє — пошук за анкетою відкрито.`, { inline_keyboard: [[{ text: "💞 Знайти за анкетою", callback_data: "find:dating" }], ...paidSpinKb().inline_keyboard] });
 }
 
 // 🎁 Подарунок у розсилці: одна кнопка, забрати можна один раз, поки акція триває.
@@ -2082,6 +2124,7 @@ export async function handleUpdate(update) {
       else if (data.startsWith("ice:")) { ensure(id, from); await onIcebreaker(id, Number(data.slice(4)), queryId); }
       else if (data === "party:off") { run("insert into party_off (id) values (?) on conflict do nothing", id); await tg("answerCallbackQuery", { callback_query_id: queryId }); await send(id, "🔕 Більше не кличу на вечірки. Увімкнути знову: ⚙️ Налаштування."); }
       else if (data.startsWith("promo:")) { ensure(id, from); await claimPromo(id, data.slice(6).replace(/[^a-z0-9]/gi, "").slice(0, 20), queryId); }
+      else if (data === "spin:buy") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await buySpin(id); }
       else if (data === "spin") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await spinJackpot(id); }
       else if (data === "find:speed") { await tg("answerCallbackQuery", { callback_query_id: queryId }); await enqueue(id, "speed"); }
       else if (data === "back") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await askBack(id); }
