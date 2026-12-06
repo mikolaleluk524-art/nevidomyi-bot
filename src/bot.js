@@ -54,6 +54,7 @@ const BTN = {
   wall: "🧱 Стіна зізнань",
   qotd: "🌙 Питання дня",
   top: "🏆 Рейтинг",
+  spin: "🎰 Джекпот дня",
   report: "⚠️ Поскаржитись",
   rules: "📜 Правила",
   help: "❓ Допомога",
@@ -77,6 +78,7 @@ const ACTIONS = {
   [BTN.wall]: "wall",
   [BTN.qotd]: "question",
   [BTN.top]: "top",
+  [BTN.spin]: "spin",
   [BTN.report]: "report",
   [BTN.rules]: "rules",
   [BTN.help]: "help",
@@ -226,6 +228,11 @@ function openDatabase() {
   next.exec("create table if not exists like_notify (user_id text primary key, at integer not null)");
   // 👭 «Приведи подругу»: бонус за подругу видається один раз — коли вона сама когось приведе.
   next.exec("create table if not exists friend_bonus (user_id text not null, friend_id text not null, created_at integer not null, primary key (user_id, friend_id))");
+  // 🎰 Джекпот дня: одна безкоштовна прокрутка на добу (за київською датою).
+  next.exec("create table if not exists spins (user_id text not null, day text not null, value integer not null, created_at integer not null, primary key (user_id, day))");
+  // 🎁 Подарунок у розсилці: акція (що дає і до коли) і хто вже забрав.
+  next.exec("create table if not exists promos (id text primary key, roses integer not null, hours integer not null, until integer not null)");
+  next.exec("create table if not exists promo_claims (promo_id text not null, user_id text not null, created_at integer not null, primary key (promo_id, user_id))");
   // 🤖 ШІ-співрозмовник, поки людина чекає в пошуку (лічильник повідомлень на добу).
   if (!next.prepare("pragma table_info(users)").all().some((c) => c.name === "ai_chat")) next.exec("alter table users add column ai_chat integer not null default 0");
   next.exec("create table if not exists ai_usage (user_id text not null, day text not null, n integer not null default 0, primary key (user_id, day))");
@@ -295,7 +302,7 @@ function spam(id) {
 const kb = (rows) => ({ keyboard: rows.map((r) => r.map((text) => ({ text }))), resize_keyboard: true, is_persistent: true });
 // «Гра» — звичайна кнопка, а не web_app: Mini App з кнопки клавіатури не отримує initData.
 // Бот відповідає інлайн-кнопкою, яка працює.
-const lobbyKb = () => kb([[BTN.game], [BTN.search], [BTN.confess, BTN.wall], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
+const lobbyKb = () => kb([[BTN.game], [BTN.search, BTN.spin], [BTN.confess, BTN.wall], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
 const chatKb = () => kb([[BTN.next, BTN.stop], [BTN.gift, BTN.reveal], [BTN.report]]);
 const searchKb = () => kb([[BTN.cancel], [BTN.game]]);
 function menuFor(id) {
@@ -1149,6 +1156,55 @@ async function onWallCallback(id, data, cbq) {
   await tg("answerCallbackQuery", { callback_query_id: queryId });
 }
 
+// 🎰 Джекпот дня: Telegram сам крутить автомат (sendDice 🎰, значення 1–64), ми лише видаємо приз.
+// 64 — три сімки; 1, 22, 43 — три однакові (бари, виноград, лимони).
+const kyivDay = () => new Date().toLocaleDateString("sv-SE", { timeZone: TZ });
+function spinPrize(value) {
+  if (value === 64) return { roses: 5, aims: 2, hours: 24, text: "🎉 ДЖЕКПОТ! 777!\n\n💎 Premium на 24 години (пошук за анкетою відкрито)\n🌹 +5 · 🎯 +2" };
+  if ([1, 22, 43].includes(value)) return { roses: 3, aims: 1, hours: 3, text: "🔥 Три однакові!\n\n💎 Premium на 3 години\n🌹 +3 · 🎯 +1" };
+  if (value % 4 === 0) return { roses: 2, aims: 1, hours: 0, text: "✨ Непогано!\n\n🌹 +2 · 🎯 +1 для гри в бутилочку" };
+  return { roses: 1, aims: 0, hours: 0, text: "🌹 +1 троянда для гри в бутилочку" };
+}
+export async function spinJackpot(id) {
+  const me = one("select adult, banned, status from users where id = ?", id);
+  if (!me?.adult || me.banned) return showLobby(id);
+  const day = kyivDay();
+  if (one("select 1 from spins where user_id = ? and day = ?", id, day)) {
+    return send(id, "🎰 Сьогодні ти вже крутив(ла) автомат.\nНова спроба — завтра після 00:00 🌙\n\nПоки чекаєш — заглянь у гру, там твої 🌹.", { inline_keyboard: [[{ text: "🍾 До столу", callback_data: "menu:game" }]] });
+  }
+  const dice = await tgRetry("sendDice", { chat_id: id, emoji: "🎰" });
+  const value = Number(dice?.dice?.value) || 2;
+  // Повторне натискання під час анімації не дасть другого призу: первинний ключ (user_id, day).
+  const fresh = run("insert into spins (user_id, day, value, created_at) values (?, ?, ?, ?) on conflict do nothing", id, day, value, nowSec());
+  if (!fresh.changes) return;
+  const prize = spinPrize(value);
+  addWallet(id, prize.roses, prize.aims);
+  if (prize.hours) run("update users set premium_until = max(premium_until, ?) + ? where id = ?", nowSec(), prize.hours * 3600, id);
+  await new Promise((r) => setTimeout(r, 2200)); // чекаємо, поки барабани зупиняться
+  await send(id, `${prize.text}\n\nНаступна спроба — завтра. Приходь щодня 🎰`, { inline_keyboard: [[{ text: "🍾 Витратити в грі", callback_data: "menu:game" }], [{ text: "🎁 Запросити друга", callback_data: "menu:invite" }]] });
+}
+
+// 🎁 Подарунок у розсилці: одна кнопка, забрати можна один раз, поки акція триває.
+export function createPromo(roses = 3, hours = 24, validHours = 48) {
+  const id = "p" + Date.now().toString(36);
+  run("insert into promos (id, roses, hours, until) values (?, ?, ?, ?)", id, Math.max(0, Math.min(20, roses | 0)), Math.max(0, Math.min(72, hours | 0)), nowSec() + Math.max(1, Math.min(168, validHours | 0)) * 3600);
+  return id;
+}
+async function claimPromo(id, promoId, queryId) {
+  const me = one("select adult, banned from users where id = ?", id);
+  const promo = one("select * from promos where id = ?", promoId);
+  const answer = (text) => tg("answerCallbackQuery", { callback_query_id: queryId, text: tr(id, text), show_alert: true });
+  if (!me?.adult || me.banned) return answer("Подарунок лише для учасників клубу 18+");
+  if (!promo || promo.until < nowSec()) return answer("Акція вже закінчилась. Слідкуй за новинами 🌙");
+  const fresh = run("insert into promo_claims (promo_id, user_id, created_at) values (?, ?, ?) on conflict do nothing", promoId, id, nowSec());
+  if (!fresh.changes) return answer("Ти вже забрав(ла) цей подарунок 🎁");
+  if (promo.roses) addWallet(id, promo.roses, 0);
+  if (promo.hours) run("update users set premium_until = max(premium_until, ?) + ? where id = ?", nowSec(), promo.hours * 3600, id);
+  await answer("Подарунок твій! 🎉");
+  const parts = [promo.hours ? `💎 Premium на ${promo.hours} год — пошук за анкетою відкрито` : "", promo.roses ? `🌹 +${promo.roses} для гри в бутилочку` : ""].filter(Boolean).join("\n");
+  await send(id, `🎁 Подарунок отримано!\n\n${parts}\n\nА ще сьогодні можна крутнути 🎰 Джекпот дня.`, { inline_keyboard: [[{ text: "🎰 Крутити джекпот", callback_data: "spin" }], [{ text: "🍾 До столу", callback_data: "menu:game" }]] });
+}
+
 async function showTop(id) {
   const me = one("select adult, banned from users where id = ?", id);
   if (me?.banned) return send(id, "Доступ до бота обмежено.");
@@ -1759,8 +1815,10 @@ async function broadcast(adminChat, text) {
 
 // Розсилка з монітора: кожен отримує текст своєю мовою (uk, ru, en). Одна розсилка за раз.
 export const broadcastStatus = { running: false, total: 0, sent: 0, blocked: 0, failed: 0, startedAt: 0, finishedAt: 0 };
-export function broadcastAll(texts) {
+export function broadcastAll(texts, promoId = null) {
   if (broadcastStatus.running) return null;
+  // З подарунком — інлайн-кнопка «Забрати»; меню тоді оновиться при першому ж натисканні.
+  const giftKb = promoId ? { inline_keyboard: [[{ text: "🎁 Забрати подарунок", callback_data: `promo:${promoId}` }], [{ text: "🎰 Крутити джекпот дня", callback_data: "spin" }]] } : null;
   const rows = q("select id, lang, language_code from users where adult = 1 and banned = 0 and id not in (select id from optout)");
   Object.assign(broadcastStatus, { running: true, total: rows.length, sent: 0, blocked: 0, failed: 0, startedAt: Date.now(), finishedAt: 0 });
   void (async () => {
@@ -1770,7 +1828,7 @@ export function broadcastAll(texts) {
       if (!body) { broadcastStatus.failed++; continue; }
       const footer = "\n\n" + L(lang, "Щоб відписатись від новин: /stopnews");
       // Разом з новиною оновлюємо меню: нові кнопки з'являються одразу, без /start.
-      try { await tgRetry("sendMessage", { chat_id: row.id, text: body.slice(0, 4096 - footer.length) + footer, reply_markup: localizeMarkup(lang, menuFor(row.id)) }); broadcastStatus.sent++; }
+      try { await tgRetry("sendMessage", { chat_id: row.id, text: body.slice(0, 4096 - footer.length) + footer, reply_markup: localizeMarkup(lang, giftKb ?? menuFor(row.id)) }); broadcastStatus.sent++; }
       catch (err) { if (isGone(err)) broadcastStatus.blocked++; else broadcastStatus.failed++; }
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -1906,6 +1964,7 @@ async function onCommand(chatId, id, name, args, from) {
   if (name === "question" || name === "qotd") { ensure(id, from); return showQotd(id); }
   if (name === "top" || name === "season") { ensure(id, from); return showTop(id); }
   if (name === "likes") { ensure(id, from); return showLikes(id); }
+  if (name === "spin" || name === "jackpot") { ensure(id, from); return spinJackpot(id); }
   if (name === "report") { ensure(id, from); return reportPartner(id); }
   if (name === "rules") return showRules(id);
   if (name === "help") return showHelp(id);
@@ -2022,6 +2081,8 @@ export async function handleUpdate(update) {
       else if (data.startsWith("like:")) { const [, v, tok] = data.split(":"); ensure(id, from); await onLike(id, v === "y", String(tok || "").replace(/[^a-f0-9]/g, "").slice(0, 12), queryId); }
       else if (data.startsWith("ice:")) { ensure(id, from); await onIcebreaker(id, Number(data.slice(4)), queryId); }
       else if (data === "party:off") { run("insert into party_off (id) values (?) on conflict do nothing", id); await tg("answerCallbackQuery", { callback_query_id: queryId }); await send(id, "🔕 Більше не кличу на вечірки. Увімкнути знову: ⚙️ Налаштування."); }
+      else if (data.startsWith("promo:")) { ensure(id, from); await claimPromo(id, data.slice(6).replace(/[^a-z0-9]/gi, "").slice(0, 20), queryId); }
+      else if (data === "spin") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await spinJackpot(id); }
       else if (data === "find:speed") { await tg("answerCallbackQuery", { callback_query_id: queryId }); await enqueue(id, "speed"); }
       else if (data === "back") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await askBack(id); }
       else if (data.startsWith("menu:")) {
@@ -2030,7 +2091,7 @@ export async function handleUpdate(update) {
         if (item === "lang") await showLanguage(id);
         else if (item === "rules") await showRules(id);
         else if (item === "help") await showHelp(id);
-        else if (item === "form" || item === "photo") await onCommand(id, id, item, "", from);
+        else if (item === "form" || item === "photo" || item === "game" || item === "invite") await onCommand(id, id, item, "", from);
         else if (item === "party") {
           const was = Boolean(one("select id from party_off where id = ?", id));
           if (was) run("delete from party_off where id = ?", id); else run("insert into party_off (id) values (?) on conflict do nothing", id);
@@ -2090,7 +2151,7 @@ export async function handleUpdate(update) {
 const COMMANDS = [
   ["start", "Почати"], ["game", "Гра в бутилочку"], ["search", "Знайти співрозмовника"], ["next", "Наступний співрозмовник"],
   ["stop", "Завершити діалог"], ["profile", "Мій профіль"], ["form", "Заповнити анкету"], ["photo", "Завантажити фото"],
-  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
+  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
   ["settings", "Налаштування"], ["language", "Змінити мову"], ["myid", "Мій Telegram ID"], ["stopnews", "Відписатись від новин"], ["startnews", "Знову отримувати новини"],
 ];
 export const commandList = (lang) => COMMANDS.map(([command, description]) => ({ command, description: L(lang, description) }));
