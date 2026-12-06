@@ -8,7 +8,7 @@
 
 import { DatabaseSync } from "node:sqlite";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { DB_PATH, broadcastAll, broadcastStatus, newsAudience } from "./src/bot.js";
+import { DB_PATH, broadcastAll, broadcastStatus, createPromo, newsAudience } from "./src/bot.js";
 import { gameEvents, setGameEvent } from "./game-server.js";
 import { aiEnabled, getSuggestions } from "./assistant.js";
 import { campaignLink, createCampaign, deleteCampaign, listCampaigns, outreachLetter, promoKit } from "./promo.js";
@@ -162,7 +162,9 @@ async function assistantRoute(req, res, path, url) {
     const body = await readBody(req);
     const texts = { uk: String(body.uk ?? "").slice(0, 3500), ru: String(body.ru ?? "").slice(0, 3500), en: String(body.en ?? "").slice(0, 3500) };
     if (!texts.uk.trim()) return json(res, 400, { error: "empty" });
-    const total = broadcastAll(texts);
+    // body.gift = { roses, hours, valid } — кнопка «🎁 Забрати подарунок» під розсилкою.
+    const promoId = body.gift ? createPromo(Number(body.gift.roses ?? 3), Number(body.gift.hours ?? 24), Number(body.gift.valid ?? 48)) : null;
+    const total = broadcastAll(texts, promoId);
     if (total === null) return json(res, 409, { error: "busy", status: broadcastStatus });
     console.info(`[admin] розсилка з монітора: ${total} отримувачів`);
     return json(res, 200, { started: true, total });
