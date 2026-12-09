@@ -237,6 +237,23 @@ export function adminRoutes(req, res) {
     return true;
   }
 
+  // Стіна зізнань: пости, реакції і хто реагував (нові люди чи старі).
+  if (path === "/admin/wall") {
+    const db = openReadOnly();
+    try {
+      const week = nowSec() - 7 * 86400;
+      const posts = db.prepare("select id, kind, substr(text, 1, 60) as text, created_at, hidden from posts order by created_at desc limit 30").all().map((p) => {
+        const reactions = db.prepare("select r.emoji, count(*) as n, sum(u.created_at >= ?) as newUsers, sum(u.last_seen >= ?) as activeWeek from post_reactions r left join users u on u.id = r.user_id where r.post_id = ? group by r.emoji").all(week, week, p.id);
+        return { ...p, reactions };
+      });
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify({ posts }));
+    } finally {
+      db.close();
+    }
+    return true;
+  }
+
   if (path === "/admin/monitor") {
     const db = openReadOnly();
     try {
