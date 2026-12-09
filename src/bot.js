@@ -240,6 +240,8 @@ function openDatabase() {
   if (!next.prepare("pragma table_info(users)").all().some((c) => c.name === "quiz_with")) next.exec("alter table users add column quiz_with text; alter table users add column quiz_kind text; alter table users add column quiz_at integer");
   next.exec("create table if not exists friend_bonus (user_id text not null, friend_id text not null, created_at integer not null, primary key (user_id, friend_id))");
   // 🎰 Джекпот дня: одна безкоштовна прокрутка на добу (за київською датою).
+  // Лічильник: скільки різних людей за день натискали кожну кнопку чи команду (щоб бачити, що не потрібне).
+  next.exec("create table if not exists usage (day text not null, action text not null, user_id text not null, primary key (day, action, user_id))");
   next.exec("create table if not exists spins (user_id text not null, day text not null, value integer not null, created_at integer not null, primary key (user_id, day))");
   // 🎁 Подарунок у розсилці: акція (що дає і до коли) і хто вже забрав.
   next.exec("create table if not exists promos (id text primary key, roses integer not null, hours integer not null, until integer not null)");
@@ -2285,6 +2287,28 @@ async function onAge(id, yes, queryId) {
   await showLobby(id, "Вік підтверджено.");
 }
 
+// Яку дію зробила людина: назва команди, кнопки меню або префікс inline-кнопки.
+function usageAction(update) {
+  const data = update.callback_query?.data;
+  if (data != null) {
+    const [head, sub] = data.split(":");
+    return "cb:" + (head === "menu" && sub ? `menu:${sub}` : head).slice(0, 24);
+  }
+  if (update.message?.web_app_data) return "webapp";
+  const text = update.message?.text;
+  if (!text) return null;
+  if (text.startsWith("/")) return "/" + text.trim().split(/\s+/)[0].split("@")[0].slice(1).toLowerCase().slice(0, 24);
+  const action = ACTIONS[text];
+  return action ? "btn:" + action : null;
+}
+
+function trackUsage(id, update) {
+  try {
+    const action = usageAction(update);
+    if (action) run("insert into usage (day, action, user_id) values (?, ?, ?) on conflict do nothing", kyivDay(), action, id);
+  } catch (err) { console.error("[bot] usage", err.message); }
+}
+
 export async function handleUpdate(update) {
   const seen = run("insert into updates (id) values (?) on conflict (id) do nothing", update.update_id);
   if (!seen.changes) return;
@@ -2305,6 +2329,7 @@ export async function handleUpdate(update) {
     if (update.callback_query) try { await tg("answerCallbackQuery", { callback_query_id: update.callback_query.id }); } catch {}
     return;
   }
+  trackUsage(id, update);
   if (update.callback_query) {
     const data = update.callback_query.data ?? "";
     const queryId = update.callback_query.id;

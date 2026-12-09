@@ -218,6 +218,25 @@ export function adminRoutes(req, res) {
     return true;
   }
 
+  // Скільки різних людей користувалися кожною кнопкою/командою: за останні N днів і по днях.
+  if (path === "/admin/usage") {
+    const db = openReadOnly();
+    try {
+      const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 7, 1), 120);
+      const since = new Date(Date.now() - days * 86400000).toLocaleDateString("sv-SE", { timeZone: "Europe/Kyiv" });
+      let total = [], daily = [];
+      try {
+        total = db.prepare("select action, count(distinct user_id) as users, count(*) as userDays from usage where day >= ? group by action order by users desc, action").all(since);
+        daily = db.prepare("select day, action, count(*) as users from usage where day >= ? group by day, action order by day, users desc").all(since);
+      } catch { /* таблиці ще немає */ }
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify({ since, days, total, daily }));
+    } finally {
+      db.close();
+    }
+    return true;
+  }
+
   if (path === "/admin/monitor") {
     const db = openReadOnly();
     try {
