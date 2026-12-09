@@ -55,6 +55,9 @@ const BTN = {
   qotd: "🌙 Питання дня",
   top: "🏆 Рейтинг",
   spin: "🎰 Джекпот дня",
+  match: "💘 Тест сумісності",
+  opinion: "🔥 Що про мене думають",
+  tod: "🎲 Правда чи дія",
   report: "⚠️ Поскаржитись",
   rules: "📜 Правила",
   help: "❓ Допомога",
@@ -79,6 +82,9 @@ const ACTIONS = {
   [BTN.qotd]: "question",
   [BTN.top]: "top",
   [BTN.spin]: "spin",
+  [BTN.match]: "match",
+  [BTN.opinion]: "opinion",
+  [BTN.tod]: "tod",
   [BTN.report]: "report",
   [BTN.rules]: "rules",
   [BTN.help]: "help",
@@ -227,6 +233,11 @@ function openDatabase() {
   // 💘 Коли востаннє казали людині «тебе вподобали» (не частіше разу на 6 годин).
   next.exec("create table if not exists like_notify (user_id text primary key, at integer not null)");
   // 👭 «Приведи подругу»: бонус за подругу видається один раз — коли вона сама когось приведе.
+  // 💘 Тест сумісності і 🔥 думки про людину.
+  next.exec("create table if not exists quiz (user_id text not null, kind text not null, answers text not null, created_at integer not null, primary key (user_id, kind))");
+  next.exec("create table if not exists quiz_match (owner_id text not null, friend_id text not null, score integer not null, created_at integer not null, primary key (owner_id, friend_id))");
+  next.exec("create table if not exists opinions (to_id text not null, from_id text not null, answers text not null, created_at integer not null, primary key (to_id, from_id))");
+  if (!next.prepare("pragma table_info(users)").all().some((c) => c.name === "quiz_with")) next.exec("alter table users add column quiz_with text; alter table users add column quiz_kind text; alter table users add column quiz_at integer");
   next.exec("create table if not exists friend_bonus (user_id text not null, friend_id text not null, created_at integer not null, primary key (user_id, friend_id))");
   // 🎰 Джекпот дня: одна безкоштовна прокрутка на добу (за київською датою).
   next.exec("create table if not exists spins (user_id text not null, day text not null, value integer not null, created_at integer not null, primary key (user_id, day))");
@@ -302,8 +313,8 @@ function spam(id) {
 const kb = (rows) => ({ keyboard: rows.map((r) => r.map((text) => ({ text }))), resize_keyboard: true, is_persistent: true });
 // «Гра» — звичайна кнопка, а не web_app: Mini App з кнопки клавіатури не отримує initData.
 // Бот відповідає інлайн-кнопкою, яка працює.
-const lobbyKb = () => kb([[BTN.game], [BTN.search, BTN.spin], [BTN.confess, BTN.wall], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
-const chatKb = () => kb([[BTN.next, BTN.stop], [BTN.gift, BTN.reveal], [BTN.report]]);
+const lobbyKb = () => kb([[BTN.game], [BTN.search, BTN.spin], [BTN.confess, BTN.wall], [BTN.match, BTN.opinion], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
+const chatKb = () => kb([[BTN.next, BTN.stop], [BTN.gift, BTN.reveal], [BTN.tod, BTN.report]]);
 const searchKb = () => kb([[BTN.cancel], [BTN.game]]);
 function menuFor(id) {
   const status = one("select status from users where id = ?", String(id))?.status;
@@ -473,6 +484,9 @@ async function onboardAge(id, text) {
   // Прийшов за посиланням зізнань — одразу даємо написати.
   const confessTo = one("select confess_to from users where id = ? and confess_at > ?", id, nowSec() - 3600)?.confess_to;
   if (confessTo) return askConfess(id, confessTo);
+  // Прийшов за тестом чи «думкою» друга — одразу питання.
+  const quizRow = one("select quiz_with, quiz_kind from users where id = ? and quiz_at > ?", id, nowSec() - 3600);
+  if (quizRow?.quiz_with) return startQuizFor(id, quizRow.quiz_kind === "o" ? "o" : "m", quizRow.quiz_with);
   // Одразу в гру — там уже хтось є (або боти), щоб людина не губилась у меню.
   const friend = one("select join_with from users where id = ? and join_at > ?", id, nowSec() - 3600)?.join_with;
   await send(id, friend ? "🍾 Друг уже чекає тебе за столом:" : "🍾 Почни з гри — стіл уже чекає:", { inline_keyboard: [[{ text: friend ? "🍾 Сісти за стіл" : "🍾 Грати зараз", web_app: { url: GAME_URL } }]] });
@@ -986,6 +1000,191 @@ async function onHintPaid(id, pay, cid) {
   if (error) return refundStars(id, pay.telegram_payment_charge_id, `${error} Зірки повернено.`);
   run("update confessions set hint = 1 where id = ?", cid);
   await sendHint(id, one("select * from confessions where id = ?", cid));
+}
+
+// ---------- 💘 «Наскільки ми схожі?» і 🔥 «Що про мене думають?» ----------
+// Обидва працюють однаково: людина відповідає на питання кнопками, а стан відповідей іде в самих кнопках
+// (callback_data «m:<ціль>:<відповіді>:<вибір>»), тож у базу пишемо лише готовий результат.
+// Посилання: ?start=m_<код> (тест сумісності) і ?start=o_<код> (анонімна думка про людину).
+const MATCH_QS = [
+  ["Ідеальна п’ятниця?", "🪩 Клуб до ранку", "🛋 Фільм удвох"],
+  ["Першим(ою) пишеш?", "✍️ Так, сам(а)", "⏳ Чекаю"],
+  ["Ревнивий(а)?", "🔥 Буває", "😌 Ні"],
+  ["Що важливіше?", "😍 Зовнішність", "🧠 Розум"],
+  ["Відпустка мрії?", "🏖 Море", "🏔 Гори"],
+  ["Сварка — і що далі?", "🗣 Говоримо одразу", "🧊 Даю час охолонути"],
+  ["Побачення наосліп?", "😈 Так!", "🙈 Ні, страшно"],
+];
+const OPINION_QS = [
+  ["Перше враження про мене?", "😇 Милий(а)", "😈 Небезпечний(а)"],
+  ["Пішов(ла) б зі мною на побачення?", "💘 Так", "🙅 Ні"],
+  ["Я більше…", "🔥 Гаряч(а)", "❄️ Холодн(а)"],
+  ["Довіриш мені секрет?", "🤐 Так", "🙊 Ні"],
+  ["Я тобі подобаюсь?", "😏 Трохи", "🤷 Просто друг"],
+];
+const QUIZ = { m: MATCH_QS, o: OPINION_QS };
+const quizLink = (kind, code) => `https://t.me/${BOT_USERNAME}?start=${kind}_${code}`;
+const shareUrl = (link, text) => `https://t.me/share/url?url=${encodeURIComponent(link)}&text=${encodeURIComponent(text)}`;
+function quizShareKb(id, kind) {
+  const code = one("select invite_code from users where id = ?", id)?.invite_code;
+  const lang = langOf(id);
+  const link = quizLink(kind, code);
+  const text = L(lang, kind === "m" ? "💘 Наскільки ти мене знаєш? Пройди мій тест — побачимо, на скільки % ми схожі 👀" : "🔥 Скажи анонімно, що ти про мене думаєш. Я не дізнаюсь, хто це 🤫");
+  return { link, kb: [[{ text: "📨 Надіслати друзям", url: shareUrl(link, text) }]] };
+}
+function quizQuestionView(kind, target, answers) {
+  const qs = QUIZ[kind];
+  const step = answers.length;
+  const [q, a, b] = qs[step];
+  const head = kind === "m" ? "💘 Наскільки ми схожі?" : "🔥 Що ти думаєш про цю людину?";
+  const t = target || "0";
+  return {
+    text: `${head}\n\nПитання ${step + 1} з ${qs.length}\n\n${q}`,
+    markup: { inline_keyboard: [[{ text: a, callback_data: `${kind}q:${t}:${answers}:0` }, { text: b, callback_data: `${kind}q:${t}:${answers}:1` }]] },
+  };
+}
+
+// 💘 Меню тесту: свій результат і посилання, або пройти вперше.
+export async function showMatchTest(id) {
+  const me = one("select adult, banned from users where id = ?", id);
+  if (!me?.adult || me.banned) return showLobby(id);
+  const mine = one("select answers from quiz where user_id = ? and kind = 'm'", id);
+  if (!mine) {
+    await send(id, "💘 Тест «Наскільки ми схожі?»\n\n7 швидких питань про тебе. Потім надішли посилання друзям — вони пройдуть той самий тест, і ви обоє побачите, на скільки % ви схожі 🔥");
+    const v = quizQuestionView("m", null, "");
+    return send(id, v.text, v.markup);
+  }
+  const done = q("select m.score, u.first_name from quiz_match m join users u on u.id = m.friend_id where m.owner_id = ? order by m.created_at desc limit 5", id);
+  const { link, kb } = quizShareKb(id, "m");
+  const list = done.length ? "\n\nХто вже пройшов:\n" + done.map((r) => `${r.score}% — ${nameFor(r)}`).join("\n") : "\n\nПоки ніхто не пройшов. Надішли посилання друзям або виклади в сторіз 👇";
+  await send(id, `💘 Твій тест готовий!\n\nПосилання: ${link}${list}`, { inline_keyboard: [...kb, [{ text: "🔄 Пройти заново", callback_data: "mq:0::r" }]] });
+}
+// 🔥 Що про мене думають: зведення відповідей і посилання.
+export async function showOpinions(id) {
+  const me = one("select adult, banned from users where id = ?", id);
+  if (!me?.adult || me.banned) return showLobby(id);
+  const rows = q("select answers from opinions where to_id = ?", id);
+  const { link, kb } = quizShareKb(id, "o");
+  if (!rows.length) {
+    return send(id, `🔥 Що про тебе думають насправді?\n\nНадішли друзям посилання — вони анонімно дадуть 5 відповідей про тебе: перше враження, чи пішли б з тобою на побачення, чи подобаєшся ти їм… Ти побачиш результат, але не дізнаєшся, хто це 🤫\n\nПосилання: ${link}`, { inline_keyboard: kb });
+  }
+  await send(id, `${opinionSummary(rows)}\n\nПосилання: ${link}`, { inline_keyboard: kb });
+}
+function opinionSummary(rows) {
+  const lines = [`🔥 Що про тебе думають (відповідей: ${rows.length})`, ""];
+  OPINION_QS.forEach(([qq, a, b], i) => {
+    const nb = rows.filter((r) => r.answers[i] === "1").length;
+    const na = rows.length - nb;
+    lines.push(qq, `${a} — ${na} · ${b} — ${nb}`, "");
+  });
+  return lines.join("\n").trim();
+}
+
+// Прийшов за посиланням ?start=m_ / o_: одразу (або після перевірки віку) — питання про власника.
+async function startQuizFor(id, kind, ownerId) {
+  const owner = one("select id, first_name from users where id = ?", ownerId);
+  if (!owner) return showLobby(id);
+  if (kind === "m" && !one("select 1 from quiz where user_id = ? and kind = 'm'", ownerId)) return showMatchTest(id);
+  if (kind === "o" && one("select 1 from opinions where to_id = ? and from_id = ?", ownerId, id)) return send(id, `Ти вже відповідав(ла) про ${nameFor(owner)} 🔥\n\nХочеш дізнатися, що думають про тебе?`, { inline_keyboard: [[{ text: "🔥 Моє посилання", callback_data: "oq:0::me" }]] });
+  await send(id, kind === "m"
+    ? `💘 ${nameFor(owner)} кличе тебе пройти тест «Наскільки ми схожі?»\n\n7 питань — і ви обоє побачите % схожості. ${nameFor(owner)} побачить твоє ім’я і результат.`
+    : `🔥 ${nameFor(owner)} хоче знати, що ти про неї/нього думаєш.\n\n5 питань, відповідь повністю анонімна 🤫`);
+  const v = quizQuestionView(kind, ownerId, "");
+  await send(id, v.text, v.markup);
+}
+
+async function onQuizCallback(id, data, cbq) {
+  await tg("answerCallbackQuery", { callback_query_id: cbq.id });
+  const [head, rawTarget, rawAnswers = "", choice] = data.split(":");
+  const kind = head[0] === "o" ? "o" : "m";
+  const me = one("select adult, banned from users where id = ?", id);
+  if (!me?.adult || me.banned) return showLobby(id);
+  if (choice === "me") return showOpinions(id);
+  if (choice === "m") return showMatchTest(id);
+  const qs = QUIZ[kind];
+  const target = /^\d{1,20}$/.test(rawTarget) && rawTarget !== "0" && rawTarget !== id ? rawTarget : null;
+  const answers = choice === "r" ? "" : (rawAnswers.replace(/[^01]/g, "") + (choice === "1" ? "1" : choice === "0" ? "0" : "")).slice(0, qs.length);
+  const messageId = cbq.message?.message_id;
+  if (answers.length < qs.length) {
+    const v = quizQuestionView(kind, target, answers);
+    return editOrSend(id, messageId, v.text, v.markup);
+  }
+  if (kind === "o") return finishOpinion(id, target, answers, messageId);
+  return finishMatch(id, target, answers, messageId);
+}
+
+async function finishMatch(id, target, answers, messageId) {
+  run("insert into quiz (user_id, kind, answers, created_at) values (?, 'm', ?, ?) on conflict (user_id, kind) do update set answers = excluded.answers, created_at = excluded.created_at", id, answers, nowSec());
+  const { link, kb } = quizShareKb(id, "m");
+  const owner = target ? one("select u.id, u.first_name, z.answers from users u join quiz z on z.user_id = u.id and z.kind = 'm' where u.id = ?", target) : null;
+  if (!owner) {
+    await editOrSend(id, messageId, "✅ Готово! Твій тест збережено.", null);
+    return send(id, `💘 Тепер надішли посилання друзям — хай вгадають твої відповіді. Ви обоє побачите % схожості 🔥\n\n${link}`, { inline_keyboard: kb });
+  }
+  const same = [...answers].filter((c, i) => c === owner.answers[i]).length;
+  const score = Math.round(40 + (same / MATCH_QS.length) * 60); // 40–100%: навіть зовсім різні — «є над чим працювати»
+  const verdict = score >= 90 ? "🔥 Ідеальна пара!" : score >= 75 ? "💞 Дуже схожі" : score >= 60 ? "😏 Щось між вами є" : "🌶 Протилежності притягуються";
+  // Питання перекладаємо під кожного отримувача: рядок «✅ питання» цілим у словнику не знайдеться.
+  const detailFor = (who) => { const lang = langOf(who); return MATCH_QS.map(([qq], i) => `${answers[i] === owner.answers[i] ? "✅" : "❌"} ${L(lang, qq)}`).join("\n"); };
+  const fresh = run("insert into quiz_match (owner_id, friend_id, score, created_at) values (?, ?, ?, ?) on conflict (owner_id, friend_id) do update set score = excluded.score, created_at = excluded.created_at", owner.id, id, score, nowSec());
+  await editOrSend(id, messageId, `💘 Ти і ${nameFor(owner)}: ${score}%\n${verdict}\n\n${detailFor(id)}`, null);
+  await send(id, `А тепер твоя черга: надішли свій тест друзям і дізнайся, хто тобі найближчий 👀\n\n${link}`, { inline_keyboard: kb });
+  if (fresh.changes) {
+    const meRow = one("select first_name from users where id = ?", id);
+    try { await send(owner.id, `💘 ${nameFor(meRow)} пройшов(ла) твій тест!\n\nВи схожі на ${score}% — ${verdict}\n\n${detailFor(owner.id)}`, { inline_keyboard: [[{ text: "💘 Мій тест", callback_data: "mq:0::m" }]] }); }
+    catch (err) { if (!isGone(err)) console.error("[bot] quiz notify", err.message); }
+    addPoints(owner.id, 2);
+  }
+}
+
+async function finishOpinion(id, target, answers, messageId) {
+  const owner = target ? one("select id, first_name from users where id = ?", target) : null;
+  if (!owner) return showOpinions(id);
+  const fresh = run("insert into opinions (to_id, from_id, answers, created_at) values (?, ?, ?, ?) on conflict (to_id, from_id) do nothing", owner.id, id, answers, nowSec());
+  await editOrSend(id, messageId, `✅ Відповідь надіслано анонімно. ${nameFor(owner)} не дізнається, що це ти 🤫`, null);
+  const { link, kb } = quizShareKb(id, "o");
+  await send(id, `🔥 А що думають про тебе? Надішли своє посилання друзям:\n\n${link}`, { inline_keyboard: kb });
+  if (!fresh.changes) return;
+  const rows = q("select answers from opinions where to_id = ?", owner.id);
+  try { await send(owner.id, `🔥 Хтось анонімно відповів, що про тебе думає!\n\n${opinionSummary(rows)}`, { inline_keyboard: [[{ text: "📨 Отримати більше відповідей", callback_data: "oq:0::me" }]] }); }
+  catch (err) { if (!isGone(err)) console.error("[bot] opinion notify", err.message); }
+}
+
+// ---------- 🎲 Правда чи дія в анонімному чаті ----------
+const TRUTHS = [
+  "Що тебе найбільше приваблює в людях?", "Твоє найнезручніше побачення?", "Коли ти востаннє закохувався(лась)?",
+  "Що ти ніколи не розповідав(ла) батькам?", "Твій найбільший страх у стосунках?", "Яку дурницю ти робив(ла) заради когось?",
+  "Що тебе може миттєво відштовхнути?", "Ти колись писав(ла) колишньому вночі?", "Твоя таємна звичка, про яку ніхто не знає?",
+  "Що б ти змінив(ла) у своєму минулому?", "Який комплімент тобі найбільше запам’ятався?", "Ти віриш у кохання з першого погляду?",
+  "Найсміливіше, що ти робив(ла) на вечірці?", "Кого з відомих людей ти б поцілував(ла)?", "Що тебе зараз найбільше хвилює?",
+];
+const DARES = [
+  "Опиши себе трьома емодзі 😏", "Надішли голосове: скажи «привіт» найзвабливішим голосом 🎙", "Напиши співрозмовнику найкращий комплімент, який можеш придумати",
+  "Розкажи анекдот — і хай він буде смішним 😂", "Надішли фото того, що зараз бачиш у вікні (без облич)", "Напиши вірш із 4 рядків про співрозмовника",
+  "Наступні 3 повідомлення пиши лише емодзі", "Зізнайся, яке твоє перше враження від співрозмовника", "Опиши своє ідеальне побачення одним реченням",
+  "Надішли пісню, яка зараз у тебе в голові 🎵", "Запропонуй співрозмовнику завдання — він(вона) має виконати", "Напиши, що б ти зробив(ла), якби ви зараз були поруч 😉",
+];
+const todAt = new Map();
+async function truthOrDare(id) {
+  const me = one("select status, partner_id from users where id = ?", id);
+  if (me?.status !== "chat" || !me.partner_id) return send(id, "🎲 «Правда чи дія» працює під час анонімного діалогу. Знайди співрозмовника — і грайте!");
+  return send(id, "🎲 Що обираєш?", { inline_keyboard: [[{ text: "😇 Правда", callback_data: "tod:t" }, { text: "🔥 Дія", callback_data: "tod:d" }]] });
+}
+async function onTodCallback(id, data, queryId) {
+  const me = one("select status, partner_id from users where id = ?", id);
+  if (me?.status !== "chat" || !me.partner_id) return tg("answerCallbackQuery", { callback_query_id: queryId, text: tr(id, "Діалог уже завершено") });
+  const last = todAt.get(id) ?? 0;
+  if (Date.now() - last < 15_000) return tg("answerCallbackQuery", { callback_query_id: queryId, text: tr(id, "Зачекай кілька секунд 🙂") });
+  todAt.set(id, Date.now());
+  if (todAt.size > 5000) todAt.clear();
+  await tg("answerCallbackQuery", { callback_query_id: queryId });
+  const truth = data === "tod:t";
+  const card = truth ? TRUTHS[Math.floor(Math.random() * TRUTHS.length)] : DARES[Math.floor(Math.random() * DARES.length)];
+  const kb = { inline_keyboard: [[{ text: "😇 Ще правда", callback_data: "tod:t" }, { text: "🔥 Ще дія", callback_data: "tod:d" }]] };
+  // Картка — для того, хто обрав; співрозмовник бачить, що саме треба виконати.
+  await send(id, `🎲 ${truth ? "Правда" : "Дія"} для тебе:\n\n${card}`, kb);
+  try { await send(me.partner_id, `🎲 Співрозмовник обрав «${truth ? "Правда" : "Дія"}»:\n\n${card}\n\nЧекай на відповідь — і обирай своє 👇`, kb); }
+  catch (err) { if (!isGone(err)) console.error("[bot] tod", err.message); }
 }
 
 // ---------- 🧱 стіна зізнань, 🌙 питання дня, 🏆 сезони ----------
@@ -1953,6 +2152,23 @@ async function onCommand(chatId, id, name, args, from) {
         return askConfess(id, owner.id);
       }
     }
+    // 💘 ?start=m_<код> — тест сумісності друга; 🔥 ?start=o_<код> — анонімна думка про друга.
+    if (/^[mo]_/.test(startCode)) {
+      const kind = startCode[0];
+      const owner = one("select id, first_name from users where invite_code = ? limit 1", startCode.slice(2).replace(/[^a-z0-9]/gi, "").slice(0, 12));
+      if (owner && owner.id === id) return kind === "m" ? showMatchTest(id) : showOpinions(id);
+      if (owner) {
+        if (me.status === "new") run("update users set invited_by = ? where id = ? and invited_by is null and invite_rewarded = 0", owner.id, id);
+        run("update users set quiz_with = ?, quiz_kind = ?, quiz_at = ? where id = ?", owner.id, kind, nowSec(), id);
+        if (me.banned) return send(chatId, "Доступ до бота обмежено.");
+        if (!me.lang) run("update users set lang = ? where id = ? and lang is null", guessLang(me.language_code), id);
+        if (!me.adult) {
+          await send(chatId, kind === "m" ? `💘 ${nameFor(owner)} кличе тебе пройти тест «Наскільки ми схожі?»\n\nДва швидкі питання — і почнемо 🔥` : `🔥 ${nameFor(owner)} хоче знати, що ти про неї/нього думаєш.\n\nДва швидкі питання — і відповідай анонімно 🤫`, { remove_keyboard: true });
+          return showAge(chatId);
+        }
+        return startQuizFor(id, kind, owner.id);
+      }
+    }
     // Рекламна мітка: запам'ятовуємо лише для нових людей, щоб не перебивати джерело.
     if (startCode.startsWith("ad_")) {
       const tag = startCode.slice(3).replace(/[^a-z0-9_-]/gi, "").slice(0, 40).toLowerCase();
@@ -2007,6 +2223,9 @@ async function onCommand(chatId, id, name, args, from) {
   if (name === "top" || name === "season") { ensure(id, from); return showTop(id); }
   if (name === "likes") { ensure(id, from); return showLikes(id); }
   if (name === "spin" || name === "jackpot") { ensure(id, from); return spinJackpot(id); }
+  if (name === "match" || name === "test") { ensure(id, from); return showMatchTest(id); }
+  if (name === "opinion" || name === "me") { ensure(id, from); return showOpinions(id); }
+  if (name === "tod") { ensure(id, from); return truthOrDare(id); }
   if (name === "report") { ensure(id, from); return reportPartner(id); }
   if (name === "rules") return showRules(id);
   if (name === "help") return showHelp(id);
@@ -2123,6 +2342,8 @@ export async function handleUpdate(update) {
       else if (data.startsWith("like:")) { const [, v, tok] = data.split(":"); ensure(id, from); await onLike(id, v === "y", String(tok || "").replace(/[^a-f0-9]/g, "").slice(0, 12), queryId); }
       else if (data.startsWith("ice:")) { ensure(id, from); await onIcebreaker(id, Number(data.slice(4)), queryId); }
       else if (data === "party:off") { run("insert into party_off (id) values (?) on conflict do nothing", id); await tg("answerCallbackQuery", { callback_query_id: queryId }); await send(id, "🔕 Більше не кличу на вечірки. Увімкнути знову: ⚙️ Налаштування."); }
+      else if (data.startsWith("mq:") || data.startsWith("oq:")) { ensure(id, from); await onQuizCallback(id, data, update.callback_query); }
+      else if (data.startsWith("tod:")) { await onTodCallback(id, data, queryId); }
       else if (data.startsWith("promo:")) { ensure(id, from); await claimPromo(id, data.slice(6).replace(/[^a-z0-9]/gi, "").slice(0, 20), queryId); }
       else if (data === "spin:buy") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await buySpin(id); }
       else if (data === "spin") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await spinJackpot(id); }
@@ -2194,7 +2415,7 @@ export async function handleUpdate(update) {
 const COMMANDS = [
   ["start", "Почати"], ["game", "Гра в бутилочку"], ["search", "Знайти співрозмовника"], ["next", "Наступний співрозмовник"],
   ["stop", "Завершити діалог"], ["profile", "Мій профіль"], ["form", "Заповнити анкету"], ["photo", "Завантажити фото"],
-  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
+  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["test", "Тест сумісності"], ["me", "Що про мене думають"], ["tod", "Правда чи дія"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
   ["settings", "Налаштування"], ["language", "Змінити мову"], ["myid", "Мій Telegram ID"], ["stopnews", "Відписатись від новин"], ["startnews", "Знову отримувати новини"],
 ];
 export const commandList = (lang) => COMMANDS.map(([command, description]) => ({ command, description: L(lang, description) }));
