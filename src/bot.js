@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from "node:sqlite";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdirSync, readdirSync, statSync, unlinkSync, copyFileSync, existsSync } from "node:fs";
 import { readFile, writeFile, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -55,6 +55,7 @@ const BTN = {
   qotd: "🌙 Питання дня",
   top: "🏆 Рейтинг",
   spin: "🎰 Джекпот дня",
+  predict: "🔮 Передбачення на 2027",
   match: "💘 Тест сумісності",
   opinion: "🔥 Що про мене думають",
   tod: "🎲 Правда чи дія",
@@ -82,6 +83,7 @@ const ACTIONS = {
   [BTN.qotd]: "question",
   [BTN.top]: "top",
   [BTN.spin]: "spin",
+  [BTN.predict]: "predict",
   [BTN.match]: "match",
   [BTN.opinion]: "opinion",
   [BTN.tod]: "tod",
@@ -317,7 +319,7 @@ function spam(id) {
 const kb = (rows) => ({ keyboard: rows.map((r) => r.map((text) => ({ text }))), resize_keyboard: true, is_persistent: true });
 // «Гра» — звичайна кнопка, а не web_app: Mini App з кнопки клавіатури не отримує initData.
 // Бот відповідає інлайн-кнопкою, яка працює.
-const lobbyKb = () => kb([[BTN.game], [BTN.search, BTN.spin], [BTN.confess, BTN.wall], [BTN.match, BTN.opinion], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
+const lobbyKb = () => kb([[BTN.game], [BTN.predict], [BTN.search, BTN.spin], [BTN.confess, BTN.wall], [BTN.match, BTN.opinion], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
 const chatKb = () => kb([[BTN.next, BTN.stop], [BTN.gift, BTN.reveal], [BTN.tod, BTN.report]]);
 const searchKb = () => kb([[BTN.cancel], [BTN.game]]);
 function menuFor(id) {
@@ -490,6 +492,7 @@ async function onboardAge(id, text) {
   if (confessTo) return askConfess(id, confessTo);
   // Прийшов за тестом чи «думкою» друга — одразу питання.
   const quizRow = one("select quiz_with, quiz_kind from users where id = ? and quiz_at > ?", id, nowSec() - 3600);
+  if (quizRow?.quiz_with && quizRow.quiz_kind === "p") return showPredict(id, one("select first_name from users where id = ?", quizRow.quiz_with));
   if (quizRow?.quiz_with) return startQuizFor(id, quizRow.quiz_kind === "o" ? "o" : "m", quizRow.quiz_with);
   // Одразу в гру — там уже хтось є (або боти), щоб людина не губилась у меню.
   const friend = one("select join_with from users where id = ? and join_at > ?", id, nowSec() - 3600)?.join_with;
@@ -861,7 +864,7 @@ const storyKb = { text: "📲 Викласти в сторіз", web_app: { url:
 export function storyInfo(id) {
   const me = one("select invite_code, adult, banned, lang, language_code from users where id = ?", String(id));
   if (!me || !me.adult || me.banned) return null;
-  return { code: me.invite_code, link: confessLink(me.invite_code), tableLink: `https://t.me/${BOT_USERNAME}?start=t_${me.invite_code}`, matchLink: quizLink("m", me.invite_code), opinionLink: quizLink("o", me.invite_code), lang: LANGS.includes(me.lang) ? me.lang : guessLang(me.language_code) };
+  return { code: me.invite_code, link: confessLink(me.invite_code), tableLink: `https://t.me/${BOT_USERNAME}?start=t_${me.invite_code}`, matchLink: quizLink("m", me.invite_code), opinionLink: quizLink("o", me.invite_code), predictLink: quizLink("p", me.invite_code), lang: LANGS.includes(me.lang) ? me.lang : guessLang(me.language_code) };
 }
 const nameFor = (row) => (String(row?.first_name || "").trim().slice(0, 32) || "Ця людина");
 const cancelKb = { inline_keyboard: [[{ text: "✖️ Скасувати", callback_data: "conf:cancel" }]] };
@@ -1167,6 +1170,52 @@ async function finishOpinion(id, target, answers, messageId, score = null) {
   const rows = q("select answers, score from opinions where to_id = ?", owner.id);
   try { await send(owner.id, `🔥 Хтось анонімно відповів, що про тебе думає!\n\n${opinionSummary(rows)}`, { inline_keyboard: [[{ text: "📨 Отримати більше відповідей", callback_data: "oq:0::me" }]] }); }
   catch (err) { if (!isGone(err)) console.error("[bot] opinion notify", err.message); }
+}
+
+// ---------- 🔮 Передбачення на 2027 ----------
+// Щодня нове (однакове для людини протягом дня), ділитися посиланням ?start=p_<код> або сторіз.
+const PREDICTIONS = [
+  "У 2027 тебе чекає роман з людиною, яка першою напише тобі в січні 😏",
+  "Хтось уже давно в тебе закоханий — у 2027 він(вона) нарешті зізнається 💌",
+  "У 2027 ти поцілуєш когось несподівано для самого себе 💋",
+  "Твоє найкраще побачення 2027 почнеться з фрази «я ненадовго» 🍷",
+  "У 2027 колишній(я) напише тобі. Не відповідай одразу 😌",
+  "Літо 2027 буде найгарячішим у твоєму житті 🔥",
+  "У 2027 ти знайдеш людину, з якою можна мовчати — і це буде ідеально 🤍",
+  "Хтось із твоїх знайомих думає про тебе частіше, ніж ти думаєш 👀",
+  "У 2027 ти скажеш «так» тому, кому раніше казав(ла) «ні» 😳",
+  "Тебе чекає нічна розмова до ранку, після якої все зміниться 🌙",
+  "У 2027 ти будеш чиїмсь «а я ж казав(ла), що ми будемо разом» 💞",
+  "Твоя наступна пригода почнеться з анонімного повідомлення 🎭",
+  "У 2027 тебе запросять на побачення двічі за один тиждень 😏",
+  "Ти нарешті перестанеш чекати і напишеш першим(ою). Спрацює 💘",
+  "У 2027 хтось подарує тобі квіти без приводу 🌹",
+  "Найкращий поцілунок 2027 буде під дощем ☔",
+  "У 2027 ти закохаєшся в голос, ще до того як побачиш обличчя 🎙",
+  "Тебе чекає роман, про який ти нікому не розкажеш 🤫",
+  "У 2027 ти станеш чиєюсь найкращою подією року ✨",
+  "Хтось вже зберіг твоє фото. Ти дізнаєшся про це в 2027 📸",
+  "У 2027 ти підеш на побачення наосліп — і не пошкодуєш 🙈",
+  "Твоя друга половинка ближче, ніж здається: перевір свої контакти 📱",
+  "У 2027 ти нарешті отримаєш відповідь на питання, яке давно мучить 💭",
+  "Рік почнеться з флірту, а закінчиться обіймами під ялинкою 🎄",
+];
+function predictionFor(id, day = kyivDay()) {
+  const h = createHash("sha256").update(`${id}:${day}:2027`).digest();
+  return PREDICTIONS[h.readUInt32BE(0) % PREDICTIONS.length];
+}
+export async function showPredict(id, fromFriend = null) {
+  const me = one("select adult, banned, invite_code from users where id = ?", id);
+  if (me?.banned) return send(id, "Доступ до бота обмежено.");
+  if (!me?.adult) return showAge(id);
+  const lang = langOf(id);
+  const link = `https://t.me/${BOT_USERNAME}?start=p_${me.invite_code}`;
+  const text = L(lang, "🔮 Я дізнався(лась) своє передбачення на 2027… А яке твоє?");
+  const intro = fromFriend ? `🔮 ${nameFor(fromFriend)} поділився(лась) з тобою передбаченням. Ось твоє:\n\n` : "";
+  await send(id, `${intro}🔮 Твоє передбачення на 2027:\n\n«${L(lang, predictionFor(id))}»\n\nЗавтра — нове 🔮 Надішли друзям — хай дізнаються своє 👇`, { inline_keyboard: [
+    [{ text: "📨 Надіслати друзям", url: shareUrl(link, text) }],
+    [{ text: "📲 Викласти в сторіз", web_app: { url: `${STORY_URL}?kind=predict` } }],
+  ] });
 }
 
 // ---------- 🎲 Правда чи дія в анонімному чаті ----------
@@ -2171,6 +2220,23 @@ async function onCommand(chatId, id, name, args, from) {
         return askConfess(id, owner.id);
       }
     }
+    // 🔮 ?start=p_<код> — передбачення від друга.
+    if (startCode.startsWith("p_")) {
+      const owner = one("select id, first_name from users where invite_code = ? limit 1", startCode.slice(2).replace(/[^a-z0-9]/gi, "").slice(0, 12));
+      if (owner && owner.id !== id) {
+        if (me.status === "new") run("update users set invited_by = ? where id = ? and invited_by is null and invite_rewarded = 0", owner.id, id);
+        run("update users set quiz_with = ?, quiz_kind = 'p', quiz_at = ? where id = ?", owner.id, nowSec(), id);
+        if (me.banned) return send(chatId, "Доступ до бота обмежено.");
+        if (!me.lang) run("update users set lang = ? where id = ? and lang is null", guessLang(me.language_code), id);
+        if (!me.adult) {
+          await send(chatId, `🔮 ${nameFor(owner)} кличе тебе дізнатися своє передбачення на 2027!\n\nДва швидкі питання — і дізнаєшся ✨`, { remove_keyboard: true });
+          return showAge(chatId);
+        }
+        run("update users set status = 'lobby' where id = ? and status = 'new'", id);
+        return showPredict(id, owner);
+      }
+      if (owner) return showPredict(id);
+    }
     // 💘 ?start=m_<код> — тест сумісності друга; 🔥 ?start=o_<код> — анонімна думка про друга.
     if (/^[mo]_/.test(startCode)) {
       const kind = startCode[0];
@@ -2244,6 +2310,7 @@ async function onCommand(chatId, id, name, args, from) {
   if (name === "spin" || name === "jackpot") { ensure(id, from); return spinJackpot(id); }
   if (name === "match" || name === "test") { ensure(id, from); return showMatchTest(id); }
   if (name === "opinion" || name === "me") { ensure(id, from); return showOpinions(id); }
+  if (name === "predict" || name === "2027") { ensure(id, from); return showPredict(id); }
   if (name === "tod") { ensure(id, from); return truthOrDare(id); }
   if (name === "report") { ensure(id, from); return reportPartner(id); }
   if (name === "rules") return showRules(id);
@@ -2280,6 +2347,7 @@ async function onText(message, id, text) {
       [{ text: "💌 Написати анонімно", callback_data: `code:c:${typed}` }],
       [{ text: "🍾 Сісти за стіл у грі", callback_data: `code:t:${typed}` }],
       [{ text: "💘 Пройти тест", callback_data: `code:m:${typed}` }, { text: "🔥 Що я думаю", callback_data: `code:o:${typed}` }],
+      [{ text: "🔮 Моє передбачення", callback_data: `code:p:${typed}` }],
     ] });
   }
   await showLobby(id);
@@ -2378,6 +2446,7 @@ export async function handleUpdate(update) {
         const me = ensure(id, from);
         if (!owner || me.banned || !me.adult) await showLobby(id);
         else if (what === "c") await askConfess(id, owner.id);
+        else if (what === "p") await showPredict(id);
         else if (what === "m" || what === "o") { if (owner.id === id) await (what === "m" ? showMatchTest(id) : showOpinions(id)); else await startQuizFor(id, what, owner.id); }
         else { run("update users set join_with = ?, join_at = ? where id = ?", owner.id, nowSec(), id); await send(id, "🍾 Тебе вже чекають за столом:", { inline_keyboard: [[{ text: "🍾 Сісти за стіл", web_app: { url: GAME_URL } }]] }); }
       }
@@ -2459,7 +2528,7 @@ export async function handleUpdate(update) {
 const COMMANDS = [
   ["start", "Почати"], ["game", "Гра в бутилочку"], ["search", "Знайти співрозмовника"], ["next", "Наступний співрозмовник"],
   ["stop", "Завершити діалог"], ["profile", "Мій профіль"], ["form", "Заповнити анкету"], ["photo", "Завантажити фото"],
-  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["test", "Тест сумісності"], ["me", "Що про мене думають"], ["tod", "Правда чи дія"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
+  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["test", "Тест сумісності"], ["me", "Що про мене думають"], ["tod", "Правда чи дія"], ["predict", "Передбачення на 2027"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
   ["settings", "Налаштування"], ["language", "Змінити мову"], ["myid", "Мій Telegram ID"], ["stopnews", "Відписатись від новин"], ["startnews", "Знову отримувати новини"],
 ];
 export const commandList = (lang) => COMMANDS.map(([command, description]) => ({ command, description: L(lang, description) }));
