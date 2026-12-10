@@ -237,6 +237,8 @@ function openDatabase() {
   next.exec("create table if not exists quiz (user_id text not null, kind text not null, answers text not null, created_at integer not null, primary key (user_id, kind))");
   next.exec("create table if not exists quiz_match (owner_id text not null, friend_id text not null, score integer not null, created_at integer not null, primary key (owner_id, friend_id))");
   next.exec("create table if not exists opinions (to_id text not null, from_id text not null, answers text not null, created_at integer not null, primary key (to_id, from_id))");
+  // ⭐ Оцінка від 1 до 10 в анонімних відповідях «Що про мене думають».
+  if (!next.prepare("pragma table_info(opinions)").all().some((c) => c.name === "score")) next.exec("alter table opinions add column score integer");
   if (!next.prepare("pragma table_info(users)").all().some((c) => c.name === "quiz_with")) next.exec("alter table users add column quiz_with text; alter table users add column quiz_kind text; alter table users add column quiz_at integer");
   next.exec("create table if not exists friend_bonus (user_id text not null, friend_id text not null, created_at integer not null, primary key (user_id, friend_id))");
   // 🎰 Джекпот дня: одна безкоштовна прокрутка на добу (за київською датою).
@@ -1065,10 +1067,10 @@ export async function showMatchTest(id) {
 export async function showOpinions(id) {
   const me = one("select adult, banned from users where id = ?", id);
   if (!me?.adult || me.banned) return showLobby(id);
-  const rows = q("select answers from opinions where to_id = ?", id);
+  const rows = q("select answers, score from opinions where to_id = ?", id);
   const { link, kb } = quizShareKb(id, "o");
   if (!rows.length) {
-    return send(id, `🔥 Що про тебе думають насправді?\n\nНадішли друзям посилання — вони анонімно дадуть 5 відповідей про тебе: перше враження, чи пішли б з тобою на побачення, чи подобаєшся ти їм… Ти побачиш результат, але не дізнаєшся, хто це 🤫\n\nПосилання: ${link}`, { inline_keyboard: kb });
+    return send(id, `🔥 Що про тебе думають насправді?\n\nНадішли друзям посилання — вони анонімно дадуть 5 відповідей про тебе і оцінять від 1 до 10: перше враження, чи пішли б з тобою на побачення, чи подобаєшся ти їм… Ти побачиш результат, але не дізнаєшся, хто це 🤫\n\nПосилання: ${link}`, { inline_keyboard: kb });
   }
   await send(id, `${opinionSummary(rows)}\n\nПосилання: ${link}`, { inline_keyboard: kb });
 }
@@ -1079,6 +1081,8 @@ function opinionSummary(rows) {
     const na = rows.length - nb;
     lines.push(qq, `${a} — ${na} · ${b} — ${nb}`, "");
   });
+  const scores = rows.map((r) => r.score).filter((n) => n >= 1 && n <= 10);
+  if (scores.length) lines.push(`⭐ Середня оцінка: ${(scores.reduce((a, b) => a + b, 0) / scores.length).toFixed(1)}/10 (оцінок: ${scores.length})`);
   return lines.join("\n").trim();
 }
 
@@ -1111,7 +1115,13 @@ async function onQuizCallback(id, data, cbq) {
     const v = quizQuestionView(kind, target, answers);
     return editOrSend(id, messageId, v.text, v.markup);
   }
-  if (kind === "o") return finishOpinion(id, target, answers, messageId);
+  if (kind === "o") {
+    // Після 5 відповідей — ще оцінка від 1 до 10 (можна пропустити).
+    const score = /^s(\d{1,2})$/.exec(choice ?? "");
+    if (!score) return target ? editOrSend(id, messageId, ...rateView(target, answers)) : finishOpinion(id, target, answers, messageId, null);
+    const n = Number(score[1]);
+    return finishOpinion(id, target, answers, messageId, n >= 1 && n <= 10 ? n : null);
+  }
   return finishMatch(id, target, answers, messageId);
 }
 
@@ -1139,15 +1149,22 @@ async function finishMatch(id, target, answers, messageId) {
   }
 }
 
-async function finishOpinion(id, target, answers, messageId) {
+function rateView(target, answers) {
+  const owner = one("select first_name from users where id = ?", target);
+  const btn = (n) => ({ text: String(n), callback_data: `oq:${target}:${answers}:s${n}` });
+  return [`⭐ Останнє: оціни ${nameFor(owner)} від 1 до 10\n\nТеж анонімно 🤫`, { inline_keyboard: [[1, 2, 3, 4, 5].map(btn), [6, 7, 8, 9, 10].map(btn), [{ text: "Пропустити", callback_data: `oq:${target}:${answers}:s0` }]] }];
+}
+
+async function finishOpinion(id, target, answers, messageId, score = null) {
   const owner = target ? one("select id, first_name from users where id = ?", target) : null;
   if (!owner) return showOpinions(id);
   const fresh = run("insert into opinions (to_id, from_id, answers, created_at) values (?, ?, ?, ?) on conflict (to_id, from_id) do nothing", owner.id, id, answers, nowSec());
+  if (fresh.changes && score) run("update opinions set score = ? where to_id = ? and from_id = ?", score, owner.id, id);
   await editOrSend(id, messageId, `✅ Відповідь надіслано анонімно. ${nameFor(owner)} не дізнається, що це ти 🤫`, null);
   const { link, kb } = quizShareKb(id, "o");
   await send(id, `🔥 А що думають про тебе? Надішли своє посилання друзям:\n\n${link}`, { inline_keyboard: kb });
   if (!fresh.changes) return;
-  const rows = q("select answers from opinions where to_id = ?", owner.id);
+  const rows = q("select answers, score from opinions where to_id = ?", owner.id);
   try { await send(owner.id, `🔥 Хтось анонімно відповів, що про тебе думає!\n\n${opinionSummary(rows)}`, { inline_keyboard: [[{ text: "📨 Отримати більше відповідей", callback_data: "oq:0::me" }]] }); }
   catch (err) { if (!isGone(err)) console.error("[bot] opinion notify", err.message); }
 }
