@@ -58,11 +58,11 @@ export function storyRoutes(req, res) {
       const me = who(String(req.headers["x-init-data"] || ""));
       // Лише JPEG (починається з FF D8 FF).
       if (buf.length < 1000 || buf[0] !== 0xff || buf[1] !== 0xd8 || buf[2] !== 0xff) throw new Error("bad_image");
-      const kind = ["game", "match", "opinion"].includes(req.headers["x-story-kind"]) ? req.headers["x-story-kind"] : "confess";
+      const kind = ["game", "match", "opinion", "predict"].includes(req.headers["x-story-kind"]) ? req.headers["x-story-kind"] : "confess";
       const token = tokenOf(me.id, me.code, kind);
       writeFileSync(join(DIR, `${token}.jpg`), buf);
       const host = process.env.RAILWAY_PUBLIC_DOMAIN || req.headers.host;
-      json(res, 200, { url: `https://${host}/story/img/${token}.jpg?v=${Date.now()}`, link: { game: me.tableLink, match: me.matchLink, opinion: me.opinionLink }[kind] ?? me.link });
+      json(res, 200, { url: `https://${host}/story/img/${token}.jpg?v=${Date.now()}`, link: { game: me.tableLink, match: me.matchLink, opinion: me.opinionLink, predict: me.predictLink }[kind] ?? me.link });
     }).catch((err) => json(res, err.message === "too_big" ? 413 : 400, { error: err.message }));
     return true;
   }

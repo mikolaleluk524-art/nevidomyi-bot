@@ -35,7 +35,7 @@ const T = {
 };
 // Сторіз із гри: ?kind=game&m=kiss|crown — інший заголовок, посилання «сісти за мій стіл».
 const Q = new URLSearchParams(location.search);
-const KIND = ["game", "match", "opinion"].includes(Q.get("kind")) ? Q.get("kind") : "confess";
+const KIND = ["game", "match", "opinion", "predict"].includes(Q.get("kind")) ? Q.get("kind") : "confess";
 const MOMENT = Q.get("m") === "crown" ? "crown" : "kiss";
 const G = {
   uk: { kiss: ["Мене поцілували", "у бутилочці 💋"], crown: ["У мене корона", "за столом 👑"], sub: ["Сідай за мій стіл —", "пляшка вже крутиться 🍾"], caption: "Сідай до мене за стіл у бутилочку 🍾", widget: "Сісти за стіл", back: "← Назад у гру", done: "Готово! Чекай друзів за столом 🍾" },
@@ -48,6 +48,11 @@ const Z = {
     uk: { e: "💘", h: ["Наскільки ти", "мене знаєш?"], sub: ["Пройди мій тест —", "побачимо, на скільки % ми схожі 🔥"], caption: "Наскільки ти мене знаєш? 💘 Пройди мій тест", widget: "Пройти тест", done: "Готово! Чекай, хто пройде твій тест 💘" },
     ru: { e: "💘", h: ["Насколько ты", "меня знаешь?"], sub: ["Пройди мой тест —", "увидим, на сколько % мы похожи 🔥"], caption: "Насколько ты меня знаешь? 💘 Пройди мой тест", widget: "Пройти тест", done: "Готово! Жди, кто пройдёт твой тест 💘" },
     en: { e: "💘", h: ["How well do you", "know me?"], sub: ["Take my test —", "let's see how alike we are 🔥"], caption: "How well do you know me? 💘 Take my test", widget: "Take the test", done: "Done! Wait for friends to take your test 💘" },
+  },
+  predict: {
+    uk: { e: "🔮", h: ["Моє передбачення", "на 2027"], sub: ["А що чекає тебе?", "Дізнайся своє ✨"], caption: "Я дізнався(лась) своє передбачення на 2027 🔮 А яке твоє?", widget: "Моє передбачення", done: "Готово! Хай друзі дізнаються своє 🔮" },
+    ru: { e: "🔮", h: ["Моё предсказание", "на 2027"], sub: ["А что ждёт тебя?", "Узнай своё ✨"], caption: "Я узнал(а) своё предсказание на 2027 🔮 А какое твоё?", widget: "Моё предсказание", done: "Готово! Пусть друзья узнают своё 🔮" },
+    en: { e: "🔮", h: ["My prediction", "for 2027"], sub: ["What awaits you?", "Get yours ✨"], caption: "I got my prediction for 2027 🔮 What's yours?", widget: "Get my prediction", done: "Done! Let friends get theirs 🔮" },
   },
   opinion: {
     uk: { e: "🔥", h: ["Що ти про мене", "думаєш?"], sub: ["Відповідай анонімно —", "я не дізнаюсь, хто це 🤫"], caption: "Скажи анонімно, що ти про мене думаєш 🔥", widget: "Відповісти анонімно", done: "Готово! Чекай на анонімні відповіді 🔥" },
