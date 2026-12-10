@@ -859,7 +859,7 @@ const storyKb = { text: "📲 Викласти в сторіз", web_app: { url:
 export function storyInfo(id) {
   const me = one("select invite_code, adult, banned, lang, language_code from users where id = ?", String(id));
   if (!me || !me.adult || me.banned) return null;
-  return { code: me.invite_code, link: confessLink(me.invite_code), tableLink: `https://t.me/${BOT_USERNAME}?start=t_${me.invite_code}`, lang: LANGS.includes(me.lang) ? me.lang : guessLang(me.language_code) };
+  return { code: me.invite_code, link: confessLink(me.invite_code), tableLink: `https://t.me/${BOT_USERNAME}?start=t_${me.invite_code}`, matchLink: quizLink("m", me.invite_code), opinionLink: quizLink("o", me.invite_code), lang: LANGS.includes(me.lang) ? me.lang : guessLang(me.language_code) };
 }
 const nameFor = (row) => (String(row?.first_name || "").trim().slice(0, 32) || "Ця людина");
 const cancelKb = { inline_keyboard: [[{ text: "✖️ Скасувати", callback_data: "conf:cancel" }]] };
@@ -1032,7 +1032,7 @@ function quizShareKb(id, kind) {
   const lang = langOf(id);
   const link = quizLink(kind, code);
   const text = L(lang, kind === "m" ? "💘 Наскільки ти мене знаєш? Пройди мій тест — побачимо, на скільки % ми схожі 👀" : "🔥 Скажи анонімно, що ти про мене думаєш. Я не дізнаюсь, хто це 🤫");
-  return { link, kb: [[{ text: "📨 Надіслати друзям", url: shareUrl(link, text) }]] };
+  return { link, kb: [[{ text: "📨 Надіслати друзям", url: shareUrl(link, text) }], [{ text: "📲 Викласти в сторіз", web_app: { url: `${STORY_URL}?kind=${kind === "m" ? "match" : "opinion"}` } }]] };
 }
 function quizQuestionView(kind, target, answers) {
   const qs = QUIZ[kind];
@@ -2262,6 +2262,7 @@ async function onText(message, id, text) {
     if (owner) return send(id, `🎭 Це код ${nameFor(owner)}. Що робимо?`, { inline_keyboard: [
       [{ text: "💌 Написати анонімно", callback_data: `code:c:${typed}` }],
       [{ text: "🍾 Сісти за стіл у грі", callback_data: `code:t:${typed}` }],
+      [{ text: "💘 Пройти тест", callback_data: `code:m:${typed}` }, { text: "🔥 Що я думаю", callback_data: `code:o:${typed}` }],
     ] });
   }
   await showLobby(id);
@@ -2360,6 +2361,7 @@ export async function handleUpdate(update) {
         const me = ensure(id, from);
         if (!owner || me.banned || !me.adult) await showLobby(id);
         else if (what === "c") await askConfess(id, owner.id);
+        else if (what === "m" || what === "o") { if (owner.id === id) await (what === "m" ? showMatchTest(id) : showOpinions(id)); else await startQuizFor(id, what, owner.id); }
         else { run("update users set join_with = ?, join_at = ? where id = ?", owner.id, nowSec(), id); await send(id, "🍾 Тебе вже чекають за столом:", { inline_keyboard: [[{ text: "🍾 Сісти за стіл", web_app: { url: GAME_URL } }]] }); }
       }
       else if (data === "ai:on") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await aiStart(id); }

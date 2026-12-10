@@ -35,13 +35,27 @@ const T = {
 };
 // Сторіз із гри: ?kind=game&m=kiss|crown — інший заголовок, посилання «сісти за мій стіл».
 const Q = new URLSearchParams(location.search);
-const KIND = Q.get("kind") === "game" ? "game" : "confess";
+const KIND = ["game", "match", "opinion"].includes(Q.get("kind")) ? Q.get("kind") : "confess";
 const MOMENT = Q.get("m") === "crown" ? "crown" : "kiss";
 const G = {
   uk: { kiss: ["Мене поцілували", "у бутилочці 💋"], crown: ["У мене корона", "за столом 👑"], sub: ["Сідай за мій стіл —", "пляшка вже крутиться 🍾"], caption: "Сідай до мене за стіл у бутилочку 🍾", widget: "Сісти за стіл", back: "← Назад у гру", done: "Готово! Чекай друзів за столом 🍾" },
   ru: { kiss: ["Меня поцеловали", "в бутылочке 💋"], crown: ["У меня корона", "за столом 👑"], sub: ["Садись за мой стол —", "бутылочка уже крутится 🍾"], caption: "Садись ко мне за стол в бутылочку 🍾", widget: "Сесть за стол", back: "← Назад в игру", done: "Готово! Жди друзей за столом 🍾" },
   en: { kiss: ["I got kissed", "in Spin the Bottle 💋"], crown: ["I've got the crown", "at the table 👑"], sub: ["Join my table —", "the bottle is spinning 🍾"], caption: "Join my table in Spin the Bottle 🍾", widget: "Join the table", back: "← Back to the game", done: "Done! Wait for friends at your table 🍾" },
 };
+// Сторіз тесту сумісності й «Що про мене думають»: свій заголовок і посилання на тест.
+const Z = {
+  match: {
+    uk: { e: "💘", h: ["Наскільки ти", "мене знаєш?"], sub: ["Пройди мій тест —", "побачимо, на скільки % ми схожі 🔥"], caption: "Наскільки ти мене знаєш? 💘 Пройди мій тест", widget: "Пройти тест", done: "Готово! Чекай, хто пройде твій тест 💘" },
+    ru: { e: "💘", h: ["Насколько ты", "меня знаешь?"], sub: ["Пройди мой тест —", "увидим, на сколько % мы похожи 🔥"], caption: "Насколько ты меня знаешь? 💘 Пройди мой тест", widget: "Пройти тест", done: "Готово! Жди, кто пройдёт твой тест 💘" },
+    en: { e: "💘", h: ["How well do you", "know me?"], sub: ["Take my test —", "let's see how alike we are 🔥"], caption: "How well do you know me? 💘 Take my test", widget: "Take the test", done: "Done! Wait for friends to take your test 💘" },
+  },
+  opinion: {
+    uk: { e: "🔥", h: ["Що ти про мене", "думаєш?"], sub: ["Відповідай анонімно —", "я не дізнаюсь, хто це 🤫"], caption: "Скажи анонімно, що ти про мене думаєш 🔥", widget: "Відповісти анонімно", done: "Готово! Чекай на анонімні відповіді 🔥" },
+    ru: { e: "🔥", h: ["Что ты обо мне", "думаешь?"], sub: ["Ответь анонимно —", "я не узнаю, кто это 🤫"], caption: "Скажи анонимно, что ты обо мне думаешь 🔥", widget: "Ответить анонимно", done: "Готово! Жди анонимных ответов 🔥" },
+    en: { e: "🔥", h: ["What do you", "think of me?"], sub: ["Answer anonymously —", "I won't know it's you 🤫"], caption: "Tell me anonymously what you think of me 🔥", widget: "Answer anonymously", done: "Done! Wait for anonymous answers 🔥" },
+  },
+};
+const zOf = () => (Z[KIND] ? (Z[KIND][curLang] || Z[KIND].uk) : null);
 let L = T.uk, ready = null, curLang = "uk";
 const $ = (id) => document.getElementById(id);
 const user = tg?.initDataUnsafe?.user || {};
@@ -58,8 +72,9 @@ function draw(code) {
   const emoji = (e, px, ex, ey, rot = 0) => { x.save(); x.translate(ex, ey); x.rotate(rot); x.font = `${px}px ${F}`; x.fillText(e, 0, 0); x.restore(); };
   emoji("💌", 90, 170, 200, -0.3); emoji("🤫", 90, 920, 470, 0.25); emoji("👀", 90, 180, 1560, 0.15); emoji("💜", 90, 900, 1540, -0.2);
   const game = KIND === "game" ? (G[curLang] || G.uk) : null;
-  const h1 = game ? game[MOMENT][0] : L.h1, h2 = game ? game[MOMENT][1] : L.h2, sub = game ? game.sub : L.sub;
-  emoji(game ? (MOMENT === "crown" ? "👑" : "🍾") : "🎭", 230, 540, 390);
+  const z = zOf();
+  const h1 = z ? z.h[0] : game ? game[MOMENT][0] : L.h1, h2 = z ? z.h[1] : game ? game[MOMENT][1] : L.h2, sub = z ? z.sub : game ? game.sub : L.sub;
+  emoji(z ? z.e : game ? (MOMENT === "crown" ? "👑" : "🍾") : "🎭", 230, 540, 390);
   const fit = (t, max, size) => { x.font = `900 ${size}px ${F}`; while (x.measureText(t).width > max && size > 60) { size -= 4; x.font = `900 ${size}px ${F}`; } };
   x.fillStyle = "#fff"; fit(h1, 960, 118); x.fillText(h1, 540, 640);
   const tg2 = x.createLinearGradient(160, 0, 920, 0); tg2.addColorStop(0, "#ff6fae"); tg2.addColorStop(1, "#ffb36b");
@@ -97,7 +112,7 @@ async function prepare() {
 
 $("go").onclick = () => {
   if (!ready) return;
-  const g = KIND === "game" ? (G[curLang] || G.uk) : null;
+  const g = zOf() || (KIND === "game" ? (G[curLang] || G.uk) : null);
   const params = { text: `${g ? g.caption : L.caption}\n${ready.link}`.slice(0, user.is_premium ? 2048 : 200) };
   if (user.is_premium) params.widget_link = { url: ready.link, name: g ? g.widget : L.widget };
   try { tg.HapticFeedback?.impactOccurred("medium"); } catch (e) {}
