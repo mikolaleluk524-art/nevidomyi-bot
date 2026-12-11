@@ -22,11 +22,13 @@ import {
   seasonTick,
   staleTick,
   setLiveSource,
+  setOwnerPayHook,
   tg,
 } from "./src/bot.js";
 import { adminRoutes, setMonitorSource } from "./admin.js";
 import { attachBottleGame, gameEvents, gameStats, setGameEvent } from "./game-server.js";
 import { handleGiftUpdate, publishGiftCommand } from "./gifts.js";
+import { setOwnerDispatch, ownerPay } from "./owner.js";
 import { storyRoutes } from "./story.js";
 
 const DASHBOARD = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "dashboard.html"), "utf8");
@@ -62,6 +64,10 @@ try {
 function saveOffset() {
   writeFileSync(offsetFile, String(offset));
 }
+
+// 👑 Безкоштовні «оплати» власника йдуть тим самим шляхом, що й справжні.
+setOwnerDispatch(async (update) => { if (!(await handleGiftUpdate(update))) await handleUpdate(update); });
+setOwnerPayHook(ownerPay);
 
 async function loop(gen) {
   while (generation === gen) {

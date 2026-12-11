@@ -247,6 +247,7 @@ function openDatabase() {
   // Лічильник: скільки різних людей за день натискали кожну кнопку чи команду (щоб бачити, що не потрібне).
   // 🔥 Серія днів: скільки днів поспіль людина заходила в бот.
   next.exec("create table if not exists visits (user_id text primary key, last_day text not null, streak integer not null default 1, best integer not null default 1, reminded text)");
+  next.exec("create table if not exists claim_codes (code text primary key, expires integer not null)");
   next.exec("create table if not exists usage (day text not null, action text not null, user_id text not null, primary key (day, action, user_id))");
   next.exec("create table if not exists spins (user_id text not null, day text not null, value integer not null, created_at integer not null, primary key (user_id, day))");
   // 🎁 Подарунок у розсилці: акція (що дає і до коли) і хто вже забрав.
@@ -730,6 +731,11 @@ async function sendInvoice(id, planId) {
     prices: [{ label: tr(id, plan.label), amount: plan.stars }],
   };
   if ("subscribe" in plan) invoice.subscription_period = 2592000;
+  // Власнику Premium безкоштовно і назавжди.
+  if (isAdmin(String(id))) {
+    run("update users set premium_until = max(premium_until, ?) where id = ?", 4102444800, id);
+    return send(id, "👑 Ти власник бота: Premium увімкнено безкоштовно назавжди.");
+  }
   await tg("sendInvoice", invoice);
 }
 
@@ -1564,7 +1570,11 @@ async function showSettings(id) {
 }
 
 // ---------- дрібні платні функції ----------
+// 👑 owner.js підставляє сюди безкоштовну «оплату» для власника (уникаємо циклічного імпорту).
+let ownerPayHook = async () => false;
+export function setOwnerPayHook(fn) { ownerPayHook = fn; }
 async function starInvoice(id, title, description, payload, stars) {
+  if (await ownerPayHook(id, payload, stars)) return;
   await tg("sendInvoice", { chat_id: id, title: tr(id, title), description: tr(id, description), payload, currency: "XTR", provider_token: "", prices: [{ label: tr(id, title), amount: stars }] });
 }
 // 👀 Хто це: стать, вік, місто і ціль співрозмовника у випадковому чаті.
@@ -2208,10 +2218,15 @@ async function onCommand(chatId, id, name, args, from) {
   if (name === "stopnews") { run("insert into optout (id) values (?) on conflict (id) do nothing", id); return send(chatId, "✅ Ти відписався від новин бота."); }
   if (name === "startnews") { run("delete from optout where id = ?", id); return send(chatId, "✅ Ти знову підписаний на новини бота."); }
   if (name === "claim") {
-    if (!CLAIM_CODE || args.trim() !== CLAIM_CODE) return;
-    if (one("select id from admin limit 1")) return send(chatId, "Власника вже призначено.");
+    // Одноразовий код з адмінки (/admin/owner, діє годину) або CLAIM_CODE зі змінних середовища.
+    const typed = args.trim();
+    const oneTime = typed && one("select code from claim_codes where code = ? and expires > ?", typed, nowSec());
+    if (!oneTime && (!CLAIM_CODE || typed !== CLAIM_CODE)) return;
+    if (!oneTime && one("select id from admin limit 1")) return send(chatId, "Власника вже призначено.");
+    if (oneTime) run("delete from claim_codes where code = ?", typed);
     run("insert into admin (id) values (?) on conflict (id) do nothing", id);
-    return send(chatId, "Ти власник бота. Доступні /stats, /broadcast, /backup і /restore.");
+    run("update users set premium_until = max(premium_until, ?) where id = ?", 4102444800, id);
+    return send(chatId, "👑 Ти власник бота. Усе платне для тебе тепер безкоштовне, Premium увімкнено назавжди.\nДоступні /stats, /broadcast, /backup і /restore.");
   }
   if (name === "stats") { if (!isAdmin(id)) return; return stats(chatId); }
   if (name === "backup") { if (!isAdmin(id)) return; const dest = await backupDatabase(); const n = one("select count(*) as n from users")?.n ?? 0; return send(chatId, `Базу збережено. Користувачів: ${n}.\n${dest}`); }

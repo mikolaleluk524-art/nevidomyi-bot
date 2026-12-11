@@ -8,6 +8,9 @@
 
 import { DatabaseSync } from "node:sqlite";
 import { DB_PATH, langOf, tg } from "./src/bot.js";
+import { ownerPay } from "./owner.js";
+// Власнику: замість посилання на оплату — одразу «оплачено» (міні-застосунок покаже це без вікна оплати).
+export const OWNER_PAID = "owner:paid";
 import { L, LANGS, localizeMarkup } from "./src/i18n.js";
 
 export const GIFTS = {
@@ -99,11 +102,13 @@ const giftLabel = (g, lang) => `${g.emoji} ${L(lang, g.name)}`;
 export async function createGiftInvoice(from, to, giftId, kind) {
   if (!hasGift(giftId)) throw new Error("bad_gift");
   if (!allowed(kind, String(from), String(to))) throw new Error("not_allowed");
+  if (await ownerPay(from, `gift:${giftId}:${to}:${kind}`, GIFTS[giftId].stars)) return OWNER_PAID;
   return tg("createInvoiceLink", { ...invoiceFields(GIFTS[giftId], langOf(from)), payload: `gift:${giftId}:${to}:${kind}` });
 }
 
 export async function createAimInvoice(from, to) {
   if (!hooks.sameTable(String(from), String(to))) throw new Error("not_allowed");
+  if (await ownerPay(from, `aim:${to}`, AIM_STARS)) return OWNER_PAID;
   const lang = langOf(from);
   return tg("createInvoiceLink", {
     title: L(lang, "🎯 Пляшка на гравця"),
@@ -134,12 +139,14 @@ async function onAimPaid(from, pay) {
 
 // Повернути зірки (наприклад, бажання ніхто не виконав).
 export async function refundStars(userId, chargeId, why) {
+  if (String(chargeId).startsWith("owner-")) { withDb((db) => db.prepare("delete from payments where charge_id = ?").run(chargeId)); if (why) await say(userId, why); return; }
   try { await tg("refundStarPayment", { user_id: Number(userId), telegram_payment_charge_id: chargeId }); } catch (err) { console.error("[gift] refund", err.message); }
   withDb((db) => db.prepare("delete from payments where charge_id = ?").run(chargeId));
   if (why) await say(userId, why);
 }
 
 export async function createWishInvoice(from, wishId) {
+  if (await ownerPay(from, `wish:${wishId}`, WISH_STARS)) return OWNER_PAID;
   const lang = langOf(from);
   return tg("createInvoiceLink", {
     title: L(lang, "👑 Корона бажань"),
@@ -188,6 +195,7 @@ async function onCallback(cb) {
     await say(from, "Діалог уже завершено, подарунок надіслати нікому.");
     return;
   }
+  if (await ownerPay(from, `gift:${giftId}:${partner}:c`, GIFTS[giftId].stars)) return;
   await tg("sendInvoice", {
     chat_id: Number(from),
     ...invoiceFields(GIFTS[giftId], langOf(from)),
