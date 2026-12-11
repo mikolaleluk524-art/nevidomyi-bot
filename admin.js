@@ -7,7 +7,7 @@
  */
 
 import { DatabaseSync } from "node:sqlite";
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { DB_PATH, broadcastAll, broadcastStatus, createPromo, newsAudience } from "./src/bot.js";
 import { gameEvents, setGameEvent } from "./game-server.js";
 import { aiEnabled, getSuggestions } from "./assistant.js";
@@ -251,6 +251,29 @@ export function adminRoutes(req, res) {
     } finally {
       db.close();
     }
+    return true;
+  }
+
+  // 👑 Власники бота і одноразовий код для /claim (POST — новий код на годину).
+  if (path === "/admin/owner") {
+    if (req.method === "POST") {
+      const code = randomBytes(6).toString("hex");
+      const db = new DatabaseSync(DB_PATH);
+      try {
+        db.exec("create table if not exists claim_codes (code text primary key, expires integer not null)");
+        db.prepare("delete from claim_codes where expires < ?").run(nowSec());
+        db.prepare("insert into claim_codes (code, expires) values (?, ?)").run(code, nowSec() + 3600);
+      } finally { db.close(); }
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify({ command: `/claim ${code}`, expiresIn: 3600 }));
+      return true;
+    }
+    const db = openReadOnly();
+    try {
+      const owners = db.prepare("select a.id, u.first_name, u.premium_until from admin a left join users u on u.id = a.id").all();
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify({ envAdmin: Boolean(Number(process.env.ADMIN_ID || 0)), owners }));
+    } finally { db.close(); }
     return true;
   }
 

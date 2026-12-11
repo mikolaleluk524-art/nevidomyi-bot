@@ -970,7 +970,8 @@ function handle(m) {
   } else if (m.type === "notice") {
     addFeed(m.text);
   } else if (m.type === "invoice") {
-    if (tg && tg.openInvoice) {
+    if (m.link === "owner:paid") addFeed(T("👑 Безкоштовно для власника"), true);
+    else if (tg && tg.openInvoice) {
       tg.openInvoice(m.link, (st) => addFeed(T(st === "paid" ? "✅ Оплачено, подарунок летить" : st === "cancelled" ? "Оплату скасовано" : "Оплата не пройшла"), st === "paid"));
     } else addFeed(T("Відкрий гру з Telegram, щоб оплатити."));
   } else if (m.type === "error") {
