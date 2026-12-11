@@ -245,6 +245,8 @@ function openDatabase() {
   next.exec("create table if not exists friend_bonus (user_id text not null, friend_id text not null, created_at integer not null, primary key (user_id, friend_id))");
   // 🎰 Джекпот дня: одна безкоштовна прокрутка на добу (за київською датою).
   // Лічильник: скільки різних людей за день натискали кожну кнопку чи команду (щоб бачити, що не потрібне).
+  // 🔥 Серія днів: скільки днів поспіль людина заходила в бот.
+  next.exec("create table if not exists visits (user_id text primary key, last_day text not null, streak integer not null default 1, best integer not null default 1, reminded text)");
   next.exec("create table if not exists usage (day text not null, action text not null, user_id text not null, primary key (day, action, user_id))");
   next.exec("create table if not exists spins (user_id text not null, day text not null, value integer not null, created_at integer not null, primary key (user_id, day))");
   // 🎁 Подарунок у розсилці: акція (що дає і до коли) і хто вже забрав.
@@ -529,6 +531,8 @@ async function showLobby(chatId, lead) {
     text = liveLine();
     const n = likesCount(String(chatId));
     if (n) text += `\n💘 Тебе вподобали: ${n} — /likes`;
+    const streak = streakOf(String(chatId));
+    if (streak >= 2) text += `\n🔥 Серія: ${streak} дн. поспіль · подарунок на ${nextStreakGoal(streak)}-й день`;
     if (run("update users set welcome_back = 0 where id = ? and welcome_back = 1", String(chatId)).changes) text = welcomeBack(String(chatId)) + "\n\n" + text;
   }
   await send(chatId, text, menuFor(chatId));
@@ -1804,6 +1808,7 @@ export async function partyTick(startEvent) {
     try { startEvent?.(theme.event); if (theme.event !== "double_hearts") startEvent?.("double_hearts"); } catch (err) { console.error("[bot] party event", err.message); }
   }
   await weeklyTopTick();
+  await streakReminderTick();
   if (hm < PARTY_INVITE || hm >= PARTY_START || partyBusy) return;
   if (!run("insert into party_log (day) values (?) on conflict do nothing", day).changes) return;
   partyBusy = true;
@@ -1820,6 +1825,27 @@ export async function partyTick(startEvent) {
     run("update party_log set sent = ? where day = ?", sent, day);
     console.info(`[bot] вечірка: запрошено ${sent}`);
   } finally { partyBusy = false; }
+}
+// 🔥 О 19:30 (Київ): серія від 3 днів, а сьогодні людина ще не заходила — нагадуємо один раз.
+let streakBusy = false;
+async function streakReminderTick() {
+  const { day, hm } = kyivNow();
+  if (hm < "19:30" || hm >= "20:30" || streakBusy) return;
+  if (!run("insert into party_log (day) values (?) on conflict do nothing", day + ":streak").changes) return;
+  streakBusy = true;
+  try {
+    const rows = q("select v.user_id as id, v.streak from visits v join users u on u.id = v.user_id where v.last_day = ? and v.streak >= 3 and (v.reminded is null or v.reminded <> ?) and u.adult = 1 and u.banned = 0 and u.id not in (select id from optout)", prevDay(day), day);
+    let sent = 0;
+    for (const row of rows) {
+      run("update visits set reminded = ? where user_id = ?", day, row.id);
+      try {
+        await send(row.id, `🔥 Твоя серія ${row.streak} днів згорить опівночі!\n\nЗайди сьогодні — і вона продовжиться. Подарунок на ${nextStreakGoal(row.streak)}-й день 🎁`, { inline_keyboard: [[{ text: "🔥 Продовжити серію", callback_data: "streak:go" }]] });
+        sent++;
+      } catch (err) { if (!isGone(err)) console.error("[bot] streak remind", err.message); }
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    if (sent) console.info(`[bot] серія: нагадано ${sent}`);
+  } finally { streakBusy = false; }
 }
 // 🏆 Щонеділі о 19:00 (Київ): топ-3 постів стіни за тиждень — усім, хто заходив за місяць.
 let topBusy = false;
@@ -2388,11 +2414,46 @@ function usageAction(update) {
   return action ? "btn:" + action : null;
 }
 
+// 🔥 Нагороди за серію. Після 30 днів — щомісяця знову як за 30.
+const STREAK_PRIZES = { 3: { roses: 3, hours: 0 }, 7: { roses: 5, hours: 24 }, 14: { roses: 5, hours: 72 }, 30: { roses: 10, hours: 168 } };
+const streakPrize = (n) => STREAK_PRIZES[n] ?? (n > 30 && n % 30 === 0 ? STREAK_PRIZES[30] : null);
+const nextStreakGoal = (n) => [3, 7, 14, 30].find((g) => g > n) ?? (Math.floor(n / 30) + 1) * 30;
+function prevDay(day) {
+  const d = new Date(day + "T12:00:00Z");
+  d.setUTCDate(d.getUTCDate() - 1);
+  return d.toISOString().slice(0, 10);
+}
+const streakOf = (id) => {
+  const v = one("select last_day, streak from visits where user_id = ?", id);
+  if (!v) return 0;
+  const today = kyivDay();
+  return v.last_day === today || v.last_day === prevDay(today) ? v.streak : 0;
+};
+// Перший візит за день продовжує або починає серію; на круглих днях — подарунок.
+function touchStreak(id) {
+  const today = kyivDay();
+  const v = one("select last_day, streak, best from visits where user_id = ?", id);
+  if (v?.last_day === today) return;
+  const me = one("select adult, banned from users where id = ?", id);
+  if (!me?.adult || me.banned) return;
+  const streak = v && v.last_day === prevDay(today) ? v.streak + 1 : 1;
+  run("insert into visits (user_id, last_day, streak, best) values (?, ?, ?, ?) on conflict (user_id) do update set last_day = excluded.last_day, streak = excluded.streak, best = max(visits.best, excluded.streak)", id, today, streak, streak);
+  const prize = streakPrize(streak);
+  if (!prize) return;
+  addWallet(id, prize.roses, 0);
+  if (prize.hours) run("update users set premium_until = max(premium_until, ?) + ? where id = ?", nowSec(), prize.hours * 3600, id);
+  const gift = [prize.hours ? (prize.hours >= 48 ? `💎 Premium на ${prize.hours / 24} ${prize.hours / 24 < 5 ? "дні" : "днів"}` : `💎 Premium на ${prize.hours} год`) : null, `🌹 +${prize.roses} для гри`].filter(Boolean).join("\n");
+  setTimeout(() => {
+    send(id, `🔥 Серія ${streak} днів поспіль!\n\nТвій подарунок:\n${gift}\n\nЗаходь щодня — наступний подарунок на ${nextStreakGoal(streak)}-й день 🎁`).catch((err) => { if (!isGone(err)) console.error("[bot] streak", err.message); });
+  }, 1500);
+}
+
 function trackUsage(id, update) {
   try {
     const action = usageAction(update);
     if (action) run("insert into usage (day, action, user_id) values (?, ?, ?) on conflict do nothing", kyivDay(), action, id);
   } catch (err) { console.error("[bot] usage", err.message); }
+  try { touchStreak(id); } catch (err) { console.error("[bot] streak", err.message); }
 }
 
 export async function handleUpdate(update) {
@@ -2439,6 +2500,7 @@ export async function handleUpdate(update) {
       else if (data.startsWith("lang:")) { ensure(id, from); await setLanguage(id, data.slice(5), queryId); }
       else if (data.startsWith("conf:")) await onConfessCallback(id, data, queryId, from);
       else if (data.startsWith("wall:")) await onWallCallback(id, data, update.callback_query);
+      else if (data === "streak:go") { await tg("answerCallbackQuery", { callback_query_id: queryId, text: tr(id, "🔥 Серію продовжено!") }); await showLobby(id); }
       else if (data.startsWith("code:")) {
         await tg("answerCallbackQuery", { callback_query_id: queryId });
         const [, what, c] = data.split(":");
