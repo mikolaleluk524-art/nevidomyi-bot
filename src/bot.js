@@ -532,6 +532,7 @@ async function showLobby(chatId, lead) {
     text = liveLine();
     const n = likesCount(String(chatId));
     if (n) text += `\n💘 Тебе вподобали: ${n} — /likes`;
+    if (contestOn()) text += `\n🏆 Конкурс: приведи друзів — виграй Premium на місяць · /invite`;
     const streak = streakOf(String(chatId));
     if (streak >= 2) text += `\n🔥 Серія: ${streak} дн. поспіль · подарунок на ${nextStreakGoal(streak)}-й день`;
     if (run("update users set welcome_back = 0 where id = ? and welcome_back = 1", String(chatId)).changes) text = welcomeBack(String(chatId)) + "\n\n" + text;
@@ -851,6 +852,39 @@ async function friendChain(newcomer, src) {
   try { await send(top, `👭 Твоя подруга привела нову людину в клуб! Бонус «Приведи подругу»: +${FRIEND_BONUS_DAYS} день Premium і 🌹×${FRIEND_BONUS_ROSES} 💝`); } catch (err) { if (!isGone(err)) console.error("[bot] friend bonus", err.message); }
 }
 
+// 🏆 Новорічний конкурс запрошень: 12–31 грудня (Київ). Рахуємо друзів, які пройшли перевірку 18+.
+const CONTEST_START = 1797026400; // 2026-12-12 00:00 Київ
+const CONTEST_END = 1798754400; // 2027-01-01 00:00 Київ
+const CONTEST_PRIZE = { days: 30, roses: 30 };
+const contestOn = () => { const t = nowSec(); return t >= CONTEST_START && t < CONTEST_END; };
+function contestTop(limit = 3) {
+  return q("select u.invited_by as id, count(*) as n, max(u.created_at) as last, o.first_name from users u join users o on o.id = u.invited_by where u.invite_rewarded = 1 and u.created_at >= ? and u.created_at < ? and o.banned = 0 group by u.invited_by order by n desc, last asc limit ?", CONTEST_START, CONTEST_END, limit);
+}
+const contestMine = (id) => one("select count(*) as n from users where invited_by = ? and invite_rewarded = 1 and created_at >= ? and created_at < ?", id, CONTEST_START, CONTEST_END)?.n ?? 0;
+function contestBlock(id) {
+  if (!contestOn()) return "";
+  const medals = ["🥇", "🥈", "🥉"];
+  const top = contestTop().map((r, i) => `${medals[i]} ${nameFor(r)} — ${r.n}`).join("\n");
+  return `\n\n🏆 Новорічний конкурс до 31 грудня!\nТроє, хто приведе найбільше друзів, отримають Premium на місяць і 🌹30.\n${top || "Поки ніхто — стань першим!"}\nТвоїх друзів у конкурсі: ${contestMine(id)}`;
+}
+// 1 січня — нагороди переможцям (один раз).
+let contestBusy = false;
+async function contestTick() {
+  if (contestBusy || nowSec() < CONTEST_END || nowSec() > CONTEST_END + 7 * 86400) return;
+  if (!run("insert into party_log (day) values (?) on conflict do nothing", "contest-2027").changes) return;
+  contestBusy = true;
+  try {
+    const top = contestTop();
+    for (const [i, r] of top.entries()) {
+      run("update users set premium_until = max(premium_until, ?) + ? where id = ?", nowSec(), CONTEST_PRIZE.days * 86400, r.id);
+      addWallet(r.id, CONTEST_PRIZE.roses, 0);
+      try { await send(r.id, `🏆 Ти виграв(ла) новорічний конкурс — ${i + 1}-е місце (друзів: ${r.n})!\n\nТвій приз: 💎 Premium на ${CONTEST_PRIZE.days} днів і 🌹${CONTEST_PRIZE.roses}. З Новим роком! 🎄`); }
+      catch (err) { if (!isGone(err)) console.error("[bot] contest", err.message); }
+    }
+    console.info(`[bot] конкурс: нагороджено ${top.length}`);
+  } finally { contestBusy = false; }
+}
+
 async function showInvite(id) {
   const p = one("select * from users where id = ?", id);
   const invites = { n: friendsOf(id) };
@@ -859,7 +893,7 @@ async function showInvite(id) {
   const ladder = REF_TIERS.map((t) => `${invites.n >= t.n ? "✅" : "▫️"} ${t.n} друзів — ${t.text}`).join("\n");
   const next = REF_TIERS.find((t) => invites.n < t.n);
   const girls = one("select count(*) as n from friend_bonus where user_id = ?", id)?.n ?? 0;
-  await send(id, `🎁 Супер-реферал\nНадішли другу це посилання:\n${link}\n\nЗа кожного друга — 3 години Premium + 🌹 у грі.\nДруг теж отримує 🌹🌹.\n\n${ladder}\n\nУже запросили: ${invites.n}${next ? `\nДо наступного бонусу: ще ${next.n - invites.n}` : ""}\n\n👭 Приведи подругу: коли подруга, яку ти запросив(ла), сама приведе когось — ти отримаєш ${FRIEND_BONUS_DAYS} день Premium і 🌹×${FRIEND_BONUS_ROSES}.\nБонусів за подруг: ${girls}`, { inline_keyboard: [[{ text: "📨 Поділитися посиланням", url: share }]] });
+  await send(id, `🎁 Супер-реферал\nНадішли другу це посилання:\n${link}\n\nЗа кожного друга — 3 години Premium + 🌹 у грі.\nДруг теж отримує 🌹🌹.\n\n${ladder}\n\nУже запросили: ${invites.n}${next ? `\nДо наступного бонусу: ще ${next.n - invites.n}` : ""}\n\n👭 Приведи подругу: коли подруга, яку ти запросив(ла), сама приведе когось — ти отримаєш ${FRIEND_BONUS_DAYS} день Premium і 🌹×${FRIEND_BONUS_ROSES}.\nБонусів за подруг: ${girls}${contestBlock(id)}`, { inline_keyboard: [[{ text: "📨 Поділитися посиланням", url: share }]] });
 }
 // ---------- 💌 анонімні зізнання ----------
 // Кожен має посилання ?start=c_<код>. Хто перейде — пише анонімне повідомлення власнику.
@@ -1819,6 +1853,7 @@ export async function partyTick(startEvent) {
   }
   await weeklyTopTick();
   await streakReminderTick();
+  await contestTick();
   if (hm < PARTY_INVITE || hm >= PARTY_START || partyBusy) return;
   if (!run("insert into party_log (day) values (?) on conflict do nothing", day).changes) return;
   partyBusy = true;
@@ -2611,6 +2646,8 @@ const COMMANDS = [
 export const commandList = (lang) => COMMANDS.map(([command, description]) => ({ command, description: L(lang, description) }));
 
 // Опис, який люди бачать до /start і в пошуку Telegram.
+// Ім'я бота з ключовими словами: за ним Telegram шукає ботів у глобальному пошуку («анонімний чат»).
+const BOT_NAMES = { uk: "Невідомий · Анонімний чат 18+", ru: "Невідомий · Анонимный чат 18+", en: "Nevidomyi · Anonymous chat 18+" };
 const ABOUT = {
   uk: {
     short: "Нічний клуб у Telegram 🌙 Анонімні зізнання, гра в бутилочку і чат 18+ без імен і номерів.",
@@ -2632,6 +2669,8 @@ export async function publishCommands() {
     await tg("setMyCommands", { commands: commandList(lang), ...scope });
     await tg("setMyShortDescription", { short_description: ABOUT[lang].short, ...scope }).catch((err) => console.error("[bot] short description", err.message));
     await tg("setMyDescription", { description: ABOUT[lang].long, ...scope }).catch((err) => console.error("[bot] description", err.message));
+    // Telegram дозволяє змінювати ім'я нечасто — помилку «Too Many Requests» просто пропускаємо.
+    await tg("setMyName", { name: BOT_NAMES[lang], ...scope }).catch((err) => console.error("[bot] name", err.message));
   }
   await tg("setChatMenuButton", { menu_button: { type: "web_app", text: "🍾 Гра в бутилочку", web_app: { url: GAME_URL } } });
 }
