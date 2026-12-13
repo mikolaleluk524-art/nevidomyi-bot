@@ -238,6 +238,21 @@ export function adminRoutes(req, res) {
   }
 
   // Стіна зізнань: пости, реакції і хто реагував (нові люди чи старі).
+  // 💘 Останні тести сумісності: хто пройшов свій і хто — чужий (для розбору «не прийшло повідомлення»).
+  if (path === "/admin/quiz") {
+    const db = openReadOnly();
+    try {
+      const tests = db.prepare("select q.user_id, u.first_name, q.created_at from quiz q join users u on u.id = q.user_id where q.kind = 'm' order by q.created_at desc limit 30").all();
+      const pairs = db.prepare("select m.owner_id, o.first_name as owner, m.friend_id, f.first_name as friend, m.score, m.created_at from quiz_match m left join users o on o.id = m.owner_id left join users f on f.id = m.friend_id order by m.created_at desc limit 30").all();
+      const pending = db.prepare("select id, first_name, quiz_with, quiz_kind, quiz_at, adult, status from users where quiz_with is not null order by quiz_at desc limit 30").all();
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify({ tests, pairs, pending }));
+    } finally {
+      db.close();
+    }
+    return true;
+  }
+
   if (path === "/admin/wall") {
     const db = openReadOnly();
     try {

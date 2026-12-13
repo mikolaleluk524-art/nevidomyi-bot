@@ -853,6 +853,8 @@ const ENTRIES = [
   ["У 2027 ти нарешті отримаєш відповідь на питання, яке давно мучить 💭", "В 2027 ты наконец получишь ответ на вопрос, который давно мучает 💭", "In 2027 you'll finally get the answer to a question that's been bugging you 💭"],
   ["Рік почнеться з флірту, а закінчиться обіймами під ялинкою 🎄", "Год начнётся с флирта, а закончится объятиями под ёлкой 🎄", "The year will start with flirting and end with hugs under the tree 🎄"],
   ["🔮 Передбачення на 2027", "🔮 Предсказание на 2027", "🔮 Prediction for 2027"],
+  ["💘 {0} відкрив(ла) твій тест сумісності, але ти ще не відповів(ла) на свої питання. Пройди тест — і {1} зможе порівняти з тобою 👇", "💘 {0} открыл(а) твой тест совместимости, но ты ещё не ответил(а) на свои вопросы. Пройди тест — и {1} сможет сравнить с тобой 👇", "💘 {0} opened your compatibility test, but you haven't answered your own questions yet. Take the test so {1} can compare with you 👇"],
+  ["💘 {0} ще не пройшов(ла) свій тест — ми вже нагадали. А поки пройди свій 👇", "💘 {0} ещё не прошёл(ла) свой тест — мы уже напомнили. А пока пройди свой 👇", "💘 {0} hasn't taken their test yet — we've reminded them. Meanwhile, take yours 👇"],
   ["💋 Флірт з ШІ", "💋 Флирт с ИИ", "💋 Flirt with AI"],
   ["Обери, з ким пофліртувати. Це 🤖 ШІ-персонажі, не живі люди — зате вони онлайн завжди 😏", "Выбери, с кем пофлиртовать. Это 🤖 ИИ-персонажи, не живые люди — зато они онлайн всегда 😏", "Choose who to flirt with. These are 🤖 AI characters, not real people — but they're always online 😏"],
   ["💎 У тебе Premium — без ліміту.", "💎 У тебя Premium — без лимита.", "💎 You have Premium — no limit."],
