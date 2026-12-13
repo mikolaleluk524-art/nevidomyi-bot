@@ -1139,7 +1139,14 @@ function opinionSummary(rows) {
 async function startQuizFor(id, kind, ownerId) {
   const owner = one("select id, first_name from users where id = ?", ownerId);
   if (!owner) return showLobby(id);
-  if (kind === "m" && !one("select 1 from quiz where user_id = ? and kind = 'm'", ownerId)) return showMatchTest(id);
+  // Власник ще не пройшов свій тест — друг проходить свій, а власнику кажемо, що його чекають.
+  if (kind === "m" && !one("select 1 from quiz where user_id = ? and kind = 'm'", ownerId)) {
+    const meRow = one("select first_name from users where id = ?", id);
+    try { await send(ownerId, `💘 ${nameFor(meRow)} відкрив(ла) твій тест сумісності, але ти ще не відповів(ла) на свої питання. Пройди тест — і ${nameFor(meRow)} зможе порівняти з тобою 👇`, { inline_keyboard: [[{ text: "💘 Пройти тест", callback_data: "mq:0::m" }]] }); }
+    catch (err) { if (!isGone(err)) console.error("[bot] quiz notify", err.message); }
+    await send(id, `💘 ${nameFor(owner)} ще не пройшов(ла) свій тест — ми вже нагадали. А поки пройди свій 👇`);
+    return showMatchTest(id);
+  }
   if (kind === "o" && one("select 1 from opinions where to_id = ? and from_id = ?", ownerId, id)) return send(id, `Ти вже відповідав(ла) про ${nameFor(owner)} 🔥\n\nХочеш дізнатися, що думають про тебе?`, { inline_keyboard: [[{ text: "🔥 Моє посилання", callback_data: "oq:0::me" }]] });
   await send(id, kind === "m"
     ? `💘 ${nameFor(owner)} кличе тебе пройти тест «Наскільки ми схожі?»\n\n7 питань — і ви обоє побачите % схожості. ${nameFor(owner)} побачить твоє ім’я і результат.`
