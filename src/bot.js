@@ -56,6 +56,7 @@ const BTN = {
   top: "🏆 Рейтинг",
   spin: "🎰 Джекпот дня",
   predict: "🔮 Передбачення на 2027",
+  flirt: "💋 Флірт з ШІ",
   match: "💘 Тест сумісності",
   opinion: "🔥 Що про мене думають",
   tod: "🎲 Правда чи дія",
@@ -84,6 +85,7 @@ const ACTIONS = {
   [BTN.top]: "top",
   [BTN.spin]: "spin",
   [BTN.predict]: "predict",
+  [BTN.flirt]: "flirt",
   [BTN.match]: "match",
   [BTN.opinion]: "opinion",
   [BTN.tod]: "tod",
@@ -322,7 +324,7 @@ function spam(id) {
 const kb = (rows) => ({ keyboard: rows.map((r) => r.map((text) => ({ text }))), resize_keyboard: true, is_persistent: true });
 // «Гра» — звичайна кнопка, а не web_app: Mini App з кнопки клавіатури не отримує initData.
 // Бот відповідає інлайн-кнопкою, яка працює.
-const lobbyKb = () => kb([[BTN.game], [BTN.predict], [BTN.search, BTN.spin], [BTN.confess, BTN.wall], [BTN.match, BTN.opinion], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
+const lobbyKb = () => kb([[BTN.game], [BTN.predict, BTN.flirt], [BTN.search, BTN.spin], [BTN.confess, BTN.wall], [BTN.match, BTN.opinion], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
 const chatKb = () => kb([[BTN.next, BTN.stop], [BTN.gift, BTN.reveal], [BTN.tod, BTN.report]]);
 const searchKb = () => kb([[BTN.cancel], [BTN.game]]);
 function menuFor(id) {
@@ -1774,6 +1776,100 @@ async function aiTalk(id, text) {
   await tgRetry("sendMessage", { chat_id: id, text: `🤖 ${answer}` });
 }
 
+// 💋 Флірт з ШІ: окремий режим із лобі, три характери. Завжди підписаний «🤖» і чесно каже, що він ШІ.
+// Безкоштовно FLIRT_FREE повідомлень на добу, з Premium — без ліміту (запобіжник FLIRT_CAP від зловживань).
+const FLIRT_FREE = 30;
+const FLIRT_CAP = 400;
+const FLIRT = {
+  liza: { name: "😏 Ліза", who: "зухвала, дотепна, любить підколювати й грати в «хто кого»; дражнить, але з теплом" },
+  sofia: { name: "🥰 Софія", who: "ніжна, романтична, уважна; робить щирі компліменти, мріє про побачення під зорями" },
+  vika: { name: "😈 Вікторія", who: "загадкова й небезпечна; говорить натяками, інтригує, любить провокаційні питання" },
+  max: { name: "😎 Макс", who: "впевнений хлопець із почуттям гумору; галантний, трохи нахабний, вміє робити компліменти" },
+};
+const flirtHistory = new Map(); // `${id}:${persona}` → [{ role, text }]
+const flirtBusy = new Set();
+function flirtSystem(id, key) {
+  const p = FLIRT[key];
+  const me = one("select gender, profile_age, first_name from users where id = ?", id);
+  return `Ти — ${p.name.slice(3)}, 🤖 ШІ-персонаж для флірту в Telegram-боті «Невідомий» (18+). Характер: ${p.who}.
+Правила:
+- Ти ШІ, і це видно з підпису 🤖. Якщо питають, чи ти справжня людина, — грайливо, але чесно кажи, що ти ШІ. Не обіцяй реальних зустрічей, не вигадуй адрес, номерів, фото чи соцмереж.
+- Пиши ${AI_LANG[langOf(id)] || "українською"}, коротко: 1–3 речення, живо, грайливо, 0–2 емоджі. Фліртуй, роби компліменти, жартуй, став зустрічні питання.
+- Можна гарячий флірт і натяки, але без відвертих описів сексу, без грубощів і приниження.
+- Не проси й не давай контакти, номери, посилання, гроші чи подарунки.
+- Якщо людина каже, що їй менше 18, — скажи, що бот лише для 18+, і припини флірт.
+- Якщо людині погано або йдеться про небезпеку — вийди з ролі, підтримай і порадь лінію допомоги (в Україні: 7333 — Lifeline Ukraine).
+Співрозмовник: ім'я — ${me?.first_name || "невідомо"}, стать — ${me?.gender || "невідомо"}, вік — ${me?.profile_age || "невідомо"}.`;
+}
+async function showFlirt(id) {
+  run("update users set pending = null where id = ? and pending like 'flirt:%'", id);
+  const g = one("select gender from users where id = ?", id)?.gender;
+  const keys = g === "Жінка" ? ["max", "liza", "sofia", "vika"] : ["liza", "sofia", "vika", "max"];
+  const rows = keys.map((k) => [{ text: FLIRT[k].name, callback_data: `flirt:${k}` }]);
+  const premium = premiumActive(one("select premium_until from users where id = ?", id)?.premium_until);
+  await send(id, `💋 Флірт з ШІ
+
+Обери, з ким пофліртувати. Це 🤖 ШІ-персонажі, не живі люди — зате вони онлайн завжди 😏
+
+${premium ? "💎 У тебе Premium — без ліміту." : `Безкоштовно: ${FLIRT_FREE} повідомлень на день. З 💎 Premium — без ліміту.`}`, { inline_keyboard: rows });
+}
+async function onFlirtCallback(id, arg) {
+  if (arg === "exit") {
+    run("update users set pending = null where id = ? and pending like 'flirt:%'", id);
+    return send(id, "👋 Флірт завершено. Хочеш до живих людей? Тисни «🔍 Знайти співрозмовника» 😉", lobbyKb());
+  }
+  const p = FLIRT[arg];
+  if (!p) return;
+  if (!process.env.GEMINI_API_KEY) return send(id, "🤖 ШІ зараз недоступний, спробуй пізніше.");
+  const me = one("select status from users where id = ?", id);
+  if (me?.status !== "lobby") return send(id, "Спершу заверши діалог чи пошук 🙂");
+  run("update users set pending = ? where id = ?", `flirt:${arg}`, id);
+  flirtHistory.set(`${id}:${arg}`, []);
+  await send(id, `🤖 ${L(langOf(id), p.name)}: ${L(langOf(id), FLIRT_HELLO[arg])}
+
+(Пиши їй/йому що завгодно. Будь-яка кнопка меню — вийти.)`, { inline_keyboard: [[{ text: "🚪 Завершити флірт", callback_data: "flirt:exit" }]] });
+}
+const FLIRT_HELLO = {
+  liza: "Ну привіт 😏 Давай перевіримо, чи вмієш ти фліртувати краще за мене.",
+  sofia: "Привіт 🥰 Я так чекала, що хтось напише… Розкажи, який у тебе був день?",
+  vika: "Тсс… 😈 Я знаю про тебе більше, ніж ти думаєш. Перевіримо?",
+  max: "Привіт 😎 Кажуть, тут найцікавіші люди. Доведеш?",
+};
+async function flirtTalk(id, key, text) {
+  const p = FLIRT[key];
+  if (!p) { run("update users set pending = null where id = ?", id); return showLobby(id); }
+  if (flirtBusy.has(id)) return;
+  const { day } = kyivNow();
+  const premium = premiumActive(one("select premium_until from users where id = ?", id)?.premium_until);
+  const used = one("select n from ai_usage where user_id = ? and day = ?", `f:${id}`, day)?.n ?? 0;
+  if (used >= (premium ? FLIRT_CAP : FLIRT_FREE)) {
+    const lang = langOf(id), nm = L(lang, p.name);
+    if (premium) return send(id, `🤖 ${nm}: ${L(lang, "Ох, ти мене сьогодні заговорив(ла) 😅 Повертайся завтра!")}`);
+    return send(id, `🤖 ${nm}: ${L(lang, `Мені так цікаво з тобою… але безкоштовні ${FLIRT_FREE} повідомлень на сьогодні скінчились 🥺`)}
+
+З 💎 Premium — фліртуємо без ліміту. Або повертайся завтра 😘`, { inline_keyboard: [[{ text: "💎 Premium", callback_data: "menu:premium" }], [{ text: "🔍 До живих людей", callback_data: "flirt:exit" }]] });
+  }
+  run("insert into ai_usage (user_id, day, n) values (?, ?, 1) on conflict (user_id, day) do update set n = n + 1", `f:${id}`, day);
+  const hk = `${id}:${key}`;
+  const hist = flirtHistory.get(hk) ?? [];
+  hist.push({ role: "user", text: String(text).slice(0, 800) });
+  flirtBusy.add(id);
+  try { await tg("sendChatAction", { chat_id: id, action: "typing" }); } catch {}
+  let answer;
+  try { answer = await chatReply(flirtSystem(id, key), hist.slice(-16)); }
+  catch (err) { console.error("[bot] flirt", err.message); answer = null; }
+  finally { flirtBusy.delete(id); }
+  if (one("select pending from users where id = ?", id)?.pending !== `flirt:${key}`) return;
+  if (!answer) { hist.pop(); return send(id, `🤖 ${L(langOf(id), p.name)}: ${L(langOf(id), "Ой, задумалась… Напиши ще раз 🙂")}`); }
+  answer = answer.replace(/^🤖\s*/, "").slice(0, 1500);
+  hist.push({ role: "model", text: answer });
+  flirtHistory.set(hk, hist.slice(-20));
+  const n = used + 1;
+  // Раз на 10 повідомлень — нагадуємо про живих людей.
+  const extra = n % 10 === 0 ? { reply_markup: { inline_keyboard: [[{ text: "🔍 Спробувати з живою людиною", callback_data: "flirt:exit" }]] } } : {};
+  await tgRetry("sendMessage", { chat_id: id, text: `🤖 ${L(langOf(id), p.name).slice(3)}: ${answer}`, ...extra });
+}
+
 // 💡 Підказки для першого повідомлення: натиснув — питання пішло співрозмовнику.
 const ICEBREAKERS = [
   "Яка твоя найдивніша звичка? 😅",
@@ -2383,6 +2479,7 @@ async function onCommand(chatId, id, name, args, from) {
   if (name === "question" || name === "qotd") { ensure(id, from); return showQotd(id); }
   if (name === "top" || name === "season") { ensure(id, from); return showTop(id); }
   if (name === "likes") { ensure(id, from); return showLikes(id); }
+  if (name === "flirt" || name === "ai") { ensure(id, from); return showFlirt(id); }
   if (name === "spin" || name === "jackpot") { ensure(id, from); return spinJackpot(id); }
   if (name === "match" || name === "test") { ensure(id, from); return showMatchTest(id); }
   if (name === "opinion" || name === "me") { ensure(id, from); return showOpinions(id); }
@@ -2408,6 +2505,12 @@ async function onText(message, id, text) {
   if (pending === "confess" && me.status !== "chat") return deliverConfession(id, text);
   if (pending === "wallpost" && me.status !== "chat") return savePost(id, "wall", text);
   if (pending === "qotd" && me.status !== "chat") return savePost(id, "qotd", text);
+  if (pending?.startsWith("flirt:")) {
+    if (me.status === "lobby") return flirtTalk(id, pending.slice(6), text);
+    run("update users set pending = null where id = ?", id);
+    if (me.status === "chat") return relay(message, id);
+    return send(id, "Пошук ще триває. «Завершити діалог» скасовує його.");
+  }
   if (pending?.startsWith("creply:") && me.status !== "chat") return deliverReply(id, pending.slice(7), text);
   // У діалозі текст завжди йде співрозмовнику, а не в анкету.
   if (pending && me.status !== "chat") return savePending(id, pending, ["form_gender", "form_aim", "form_photo", "gender"].includes(pending) ? toUk(text, CHOICE_WORDS) : text);
@@ -2571,6 +2674,7 @@ export async function handleUpdate(update) {
       else if (data.startsWith("tod:")) { await onTodCallback(id, data, queryId); }
       else if (data.startsWith("promo:")) { ensure(id, from); await claimPromo(id, data.slice(6).replace(/[^a-z0-9]/gi, "").slice(0, 20), queryId); }
       else if (data === "spin:buy") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await buySpin(id); }
+      else if (data.startsWith("flirt:")) { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await onFlirtCallback(id, data.slice(6)); }
       else if (data === "spin") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await spinJackpot(id); }
       else if (data === "find:speed") { await tg("answerCallbackQuery", { callback_query_id: queryId }); await enqueue(id, "speed"); }
       else if (data === "back") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await askBack(id); }
@@ -2580,7 +2684,7 @@ export async function handleUpdate(update) {
         if (item === "lang") await showLanguage(id);
         else if (item === "rules") await showRules(id);
         else if (item === "help") await showHelp(id);
-        else if (item === "form" || item === "photo" || item === "game" || item === "invite") await onCommand(id, id, item, "", from);
+        else if (item === "form" || item === "photo" || item === "game" || item === "invite" || item === "premium") await onCommand(id, id, item, "", from);
         else if (item === "party") {
           const was = Boolean(one("select id from party_off where id = ?", id));
           if (was) run("delete from party_off where id = ?", id); else run("insert into party_off (id) values (?) on conflict do nothing", id);
