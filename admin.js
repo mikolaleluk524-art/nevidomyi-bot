@@ -123,6 +123,7 @@ function monitorData(db) {
     series: days.map((d) => ({ day: d, ...series[d] })),
     gifts: { count: gifts.c ?? 0, free: gifts.free ?? 0, stars: gifts.stars ?? 0 },
     daily: { claimed: daily.c ?? 0, bestStreak: daily.best ?? 0 },
+    santa: hasTable(db, "santa") ? one("select count(*) as n, sum(recipient_id is not null) as matched from santa") : { n: 0, matched: 0 },
     reports: { day: reports, last: lastReports },
     process: monitorSource(),
   };
