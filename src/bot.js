@@ -254,6 +254,10 @@ function openDatabase() {
   next.exec("create table if not exists claim_codes (code text primary key, expires integer not null)");
   // 🎅 Таємний Санта: учасник → кому він пише (коло), ліміт повідомлень на день, хто привів.
   next.exec("create table if not exists santa (user_id text primary key, joined_at integer not null, recipient_id text, ref_id text, revealed integer not null default 0, day text, sent integer not null default 0)");
+  // 🔕 Сповіщення: вимкнені типи, останнє автоматичне повідомлення і хто після чого заблокував бота.
+  next.exec("create table if not exists mute (user_id text not null, kind text not null, primary key (user_id, kind))");
+  if (!next.prepare("pragma table_info(users)").all().some((c) => c.name === "last_auto_kind")) next.exec("alter table users add column last_auto_kind text; alter table users add column last_auto_at integer");
+  next.exec("create table if not exists blocks (user_id text primary key, at integer not null, last_kind text, last_auto_at integer, joined_at integer, last_seen integer)");
   next.exec("create table if not exists usage (day text not null, action text not null, user_id text not null, primary key (day, action, user_id))");
   next.exec("create table if not exists spins (user_id text not null, day text not null, value integer not null, created_at integer not null, primary key (user_id, day))");
   // 🎁 Подарунок у розсилці: акція (що дає і до коли) і хто вже забрав.
@@ -362,11 +366,55 @@ export async function tg(method, body) {
   if (!data.ok) {
     const err = new Error(data.description || method);
     err.code = data.error_code;
+    if (data.error_code === 403 && body?.chat_id && /^send/.test(method)) noteBlocked(String(body.chat_id));
     err.retryAfter = data.parameters?.retry_after;
     throw err;
   }
   return data.result;
 }
+// 📊 Людина заблокувала бота: запам'ятовуємо, яке автоматичне повідомлення вона отримала останнім.
+function noteBlocked(id) {
+  try { run("insert into blocks (user_id, at, last_kind, last_auto_at, joined_at, last_seen) select id, ?, last_auto_kind, last_auto_at, created_at, last_seen from users where id = ? on conflict do nothing", nowSec(), id); }
+  catch (err) { console.error("[bot] blocks", err.message); }
+}
+// Повернувся — більше не вважаємо заблокованим.
+function noteBack(id) { run("delete from blocks where user_id = ?", id); }
+
+// 🔕 Автоматичні повідомлення (вечірки, серія, топ стіни, новини):
+// тихі години 23:00–09:00, у першу добу — не більше одного, кнопка «Менше таких», облік для статистики блокувань.
+const MUTE_BTN = {
+  party: { text: "🔕 Не кликати на вечірки", data: "party:off" },
+  streak: { text: "🔕 Не нагадувати про серію", data: "mute:streak" },
+  top: { text: "🔕 Не надсилати топ стіни", data: "mute:top" },
+  news: { text: "🔕 Вимкнути новини", data: "mute:news" },
+};
+const quietNow = () => { const { hm } = kyivNow(); return hm >= "23:00" || hm < "09:00"; };
+function autoAllowed(id, kind) {
+  if (quietNow()) return false;
+  if (one("select 1 as x from mute where user_id = ? and kind = ?", id, kind)) return false;
+  const u = one("select created_at, last_auto_at from users where id = ?", id);
+  const day = 86400, now = nowSec();
+  if (u && u.created_at > now - day && (u.last_auto_at ?? 0) > now - day) return false;
+  return true;
+}
+// Повертає true — надіслано, false — пропущено (тихі години, вимкнено, перша доба). Помилки Telegram летять далі.
+async function autoSend(id, kind, text, markup) {
+  if (!autoAllowed(id, kind)) return false;
+  const b = MUTE_BTN[kind];
+  const rows = [...(markup?.inline_keyboard ?? [])];
+  if (b && !rows.some((r) => r.some((x) => x.callback_data === b.data))) rows.push([{ text: b.text, callback_data: b.data }]);
+  await send(id, text, { inline_keyboard: rows });
+  run("update users set last_auto_kind = ?, last_auto_at = ? where id = ?", kind, nowSec(), id);
+  return true;
+}
+async function onMuteCallback(id, kind, queryId) {
+  await tg("answerCallbackQuery", { callback_query_id: queryId });
+  if (kind === "news") { run("insert into optout (id) values (?) on conflict (id) do nothing", id); return send(id, "🔕 Новини вимкнено. Увімкнути знову: ⚙️ Налаштування."); }
+  if (!["streak", "top"].includes(kind)) return;
+  run("insert into mute (user_id, kind) values (?, ?) on conflict do nothing", id, kind);
+  await send(id, kind === "streak" ? "🔕 Більше не нагадуватиму про серію. Увімкнути знову: ⚙️ Налаштування." : "🔕 Більше не надсилатиму топ стіни. Увімкнути знову: ⚙️ Налаштування.");
+}
+
 function isGone(err) {
   const msg = err instanceof Error ? err.message.toLowerCase() : "";
   return err?.code === 403 || /blocked|deactivated|chat not found|user is deactivated/.test(msg);
@@ -1755,6 +1803,8 @@ async function showSettings(id) {
     [{ text: partyOff ? "🎉 Кликати на вечірки" : "🔕 Не кликати на вечірки", callback_data: "menu:party" }],
     [{ text: "📜 Правила", callback_data: "menu:rules" }, { text: "❓ Допомога", callback_data: "menu:help" }],
     [{ text: off ? "🔔 Увімкнути новини" : "🔕 Вимкнути новини", callback_data: "menu:news" }],
+    [{ text: one("select 1 as x from mute where user_id = ? and kind = 'streak'", id) ? "🔔 Нагадувати про серію" : "🔕 Не нагадувати про серію", callback_data: "menu:mstreak" }],
+    [{ text: one("select 1 as x from mute where user_id = ? and kind = 'top'", id) ? "🔔 Надсилати топ стіни" : "🔕 Не надсилати топ стіни", callback_data: "menu:mtop" }],
   ] });
 }
 
@@ -2124,8 +2174,7 @@ export async function partyTick(startEvent) {
     let sent = 0;
     for (const row of rows) {
       try {
-        await send(row.id, theme.text, { inline_keyboard: [...theme.buttons, [{ text: "🔕 Не кликати на вечірки", callback_data: "party:off" }]] });
-        sent++;
+        if (await autoSend(row.id, "party", theme.text, { inline_keyboard: theme.buttons })) sent++;
       } catch (err) { if (!isGone(err)) console.error("[bot] party", err.message); }
       await new Promise((r) => setTimeout(r, 60));
     }
@@ -2146,8 +2195,7 @@ async function streakReminderTick() {
     for (const row of rows) {
       run("update visits set reminded = ? where user_id = ?", day, row.id);
       try {
-        await send(row.id, `🔥 Твоя серія ${row.streak} днів згорить опівночі!\n\nЗайди сьогодні — і вона продовжиться. Подарунок на ${nextStreakGoal(row.streak)}-й день 🎁`, { inline_keyboard: [[{ text: "🔥 Продовжити серію", callback_data: "streak:go" }]] });
-        sent++;
+        if (await autoSend(row.id, "streak", `🔥 Твоя серія ${row.streak} днів згорить опівночі!\n\nЗайди сьогодні — і вона продовжиться. Подарунок на ${nextStreakGoal(row.streak)}-й день 🎁`, { inline_keyboard: [[{ text: "🔥 Продовжити серію", callback_data: "streak:go" }]] })) sent++;
       } catch (err) { if (!isGone(err)) console.error("[bot] streak remind", err.message); }
       await new Promise((r) => setTimeout(r, 60));
     }
@@ -2169,7 +2217,7 @@ async function weeklyTopTick() {
     const rows = q("select id from users where adult = 1 and banned = 0 and last_seen > ? and id not in (select id from optout)", nowSec() - 30 * 86400);
     let sent = 0;
     for (const row of rows) {
-      try { await send(row.id, `🏆 Топ стіни тижня\n\n${body}\n\nЧитай більше й пиши своє анонімно 👇`, { inline_keyboard: [[{ text: "🧱 Стіна зізнань", callback_data: "wall:v:w:0" }]] }); sent++; }
+      try { if (await autoSend(row.id, "top", `🏆 Топ стіни тижня\n\n${body}\n\nЧитай більше й пиши своє анонімно 👇`, { inline_keyboard: [[{ text: "🧱 Стіна зізнань", callback_data: "wall:v:w:0" }]] })) sent++; }
       catch (err) { if (!isGone(err)) console.error("[bot] weekly top", err.message); }
       await new Promise((r) => setTimeout(r, 60));
     }
@@ -2456,21 +2504,29 @@ async function broadcast(adminChat, text) {
 }
 
 // Розсилка з монітора: кожен отримує текст своєю мовою (uk, ru, en). Одна розсилка за раз.
-export const broadcastStatus = { running: false, total: 0, sent: 0, blocked: 0, failed: 0, startedAt: 0, finishedAt: 0 };
+export const broadcastStatus = { running: false, total: 0, sent: 0, blocked: 0, failed: 0, skipped: 0, startedAt: 0, finishedAt: 0 };
 export function broadcastAll(texts, promoId = null) {
   if (broadcastStatus.running) return null;
+  // Тихі години: уночі розсилку не починаємо.
+  if (quietNow()) return 0;
   // З подарунком — інлайн-кнопка «Забрати»; меню тоді оновиться при першому ж натисканні.
   const giftKb = promoId ? { inline_keyboard: [[{ text: "🎁 Забрати подарунок", callback_data: `promo:${promoId}` }], [{ text: "🎰 Крутити джекпот дня", callback_data: "spin" }]] } : null;
   const rows = q("select id, lang, language_code from users where adult = 1 and banned = 0 and id not in (select id from optout)");
-  Object.assign(broadcastStatus, { running: true, total: rows.length, sent: 0, blocked: 0, failed: 0, startedAt: Date.now(), finishedAt: 0 });
+  Object.assign(broadcastStatus, { running: true, total: rows.length, sent: 0, blocked: 0, failed: 0, skipped: 0, startedAt: Date.now(), finishedAt: 0 });
   void (async () => {
     for (const row of rows) {
       const lang = LANGS.includes(row.lang) ? row.lang : guessLang(row.language_code);
       const body = String(texts[lang] || texts.uk || "").trim();
       if (!body) { broadcastStatus.failed++; continue; }
+      // Новенькі в першу добу і ті, кому вже було автоматичне повідомлення, розсилку не отримують.
+      if (!autoAllowed(row.id, "news")) { broadcastStatus.skipped++; continue; }
       const footer = "\n\n" + L(lang, "Щоб відписатись від новин: /stopnews");
       // Разом з новиною оновлюємо меню: нові кнопки з'являються одразу, без /start.
-      try { await tgRetry("sendMessage", { chat_id: row.id, text: body.slice(0, 4096 - footer.length) + footer, reply_markup: localizeMarkup(lang, giftKb ?? menuFor(row.id)) }); broadcastStatus.sent++; }
+      try {
+        await tgRetry("sendMessage", { chat_id: row.id, text: body.slice(0, 4096 - footer.length) + footer, reply_markup: localizeMarkup(lang, giftKb ?? menuFor(row.id)) });
+        run("update users set last_auto_kind = 'news', last_auto_at = ? where id = ?", nowSec(), row.id);
+        broadcastStatus.sent++;
+      }
       catch (err) { if (isGone(err)) broadcastStatus.blocked++; else broadcastStatus.failed++; }
       await new Promise((r) => setTimeout(r, 50));
     }
@@ -2792,6 +2848,7 @@ function trackUsage(id, update) {
     if (action) run("insert into usage (day, action, user_id) values (?, ?, ?) on conflict do nothing", kyivDay(), action, id);
   } catch (err) { console.error("[bot] usage", err.message); }
   try { touchStreak(id); } catch (err) { console.error("[bot] streak", err.message); }
+  try { noteBack(id); } catch (err) { console.error("[bot] blocks", err.message); }
 }
 
 export async function handleUpdate(update) {
@@ -2855,6 +2912,7 @@ export async function handleUpdate(update) {
       else if (data.startsWith("likes:")) { ensure(id, from); await onLikesCallback(id, data, queryId); }
       else if (data.startsWith("like:")) { const [, v, tok] = data.split(":"); ensure(id, from); await onLike(id, v === "y", String(tok || "").replace(/[^a-f0-9]/g, "").slice(0, 12), queryId); }
       else if (data.startsWith("ice:")) { ensure(id, from); await onIcebreaker(id, Number(data.slice(4)), queryId); }
+      else if (data.startsWith("mute:")) { await onMuteCallback(id, data.slice(5), queryId); }
       else if (data === "party:off") { run("insert into party_off (id) values (?) on conflict do nothing", id); await tg("answerCallbackQuery", { callback_query_id: queryId }); await send(id, "🔕 Більше не кличу на вечірки. Увімкнути знову: ⚙️ Налаштування."); }
       else if (data.startsWith("mq:") || data.startsWith("oq:")) { ensure(id, from); await onQuizCallback(id, data, update.callback_query); }
       else if (data.startsWith("tod:")) { await onTodCallback(id, data, queryId); }
@@ -2871,6 +2929,12 @@ export async function handleUpdate(update) {
         else if (item === "rules") await showRules(id);
         else if (item === "help") await showHelp(id);
         else if (item === "form" || item === "photo" || item === "game" || item === "invite" || item === "premium") await onCommand(id, id, item, "", from);
+        else if (item === "mstreak" || item === "mtop") {
+          const kind = item.slice(1);
+          const was = run("delete from mute where user_id = ? and kind = ?", id, kind).changes;
+          if (!was) run("insert into mute (user_id, kind) values (?, ?) on conflict do nothing", id, kind);
+          await send(id, was ? "🔔 Увімкнено." : "🔕 Вимкнено.");
+        }
         else if (item === "party") {
           const was = Boolean(one("select id from party_off where id = ?", id));
           if (was) run("delete from party_off where id = ?", id); else run("insert into party_off (id) values (?) on conflict do nothing", id);
