@@ -1,7 +1,7 @@
 import { DatabaseSync, backup } from "node:sqlite";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomInt } from "node:crypto";
 import { mkdirSync, readdirSync, statSync, unlinkSync, copyFileSync, existsSync } from "node:fs";
 import { readFile, writeFile, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -57,6 +57,7 @@ const BTN = {
   spin: "🎰 Джекпот дня",
   predict: "🔮 Передбачення на 2027",
   flirt: "💋 Флірт з ШІ",
+  santa: "🎅 Таємний Санта",
   match: "💘 Тест сумісності",
   opinion: "🔥 Що про мене думають",
   tod: "🎲 Правда чи дія",
@@ -86,6 +87,7 @@ const ACTIONS = {
   [BTN.spin]: "spin",
   [BTN.predict]: "predict",
   [BTN.flirt]: "flirt",
+  [BTN.santa]: "santa",
   [BTN.match]: "match",
   [BTN.opinion]: "opinion",
   [BTN.tod]: "tod",
@@ -250,6 +252,8 @@ function openDatabase() {
   // 🔥 Серія днів: скільки днів поспіль людина заходила в бот.
   next.exec("create table if not exists visits (user_id text primary key, last_day text not null, streak integer not null default 1, best integer not null default 1, reminded text)");
   next.exec("create table if not exists claim_codes (code text primary key, expires integer not null)");
+  // 🎅 Таємний Санта: учасник → кому він пише (коло), ліміт повідомлень на день, хто привів.
+  next.exec("create table if not exists santa (user_id text primary key, joined_at integer not null, recipient_id text, ref_id text, revealed integer not null default 0, day text, sent integer not null default 0)");
   next.exec("create table if not exists usage (day text not null, action text not null, user_id text not null, primary key (day, action, user_id))");
   next.exec("create table if not exists spins (user_id text not null, day text not null, value integer not null, created_at integer not null, primary key (user_id, day))");
   // 🎁 Подарунок у розсилці: акція (що дає і до коли) і хто вже забрав.
@@ -324,7 +328,7 @@ function spam(id) {
 const kb = (rows) => ({ keyboard: rows.map((r) => r.map((text) => ({ text }))), resize_keyboard: true, is_persistent: true });
 // «Гра» — звичайна кнопка, а не web_app: Mini App з кнопки клавіатури не отримує initData.
 // Бот відповідає інлайн-кнопкою, яка працює.
-const lobbyKb = () => kb([[BTN.game], [BTN.predict, BTN.flirt], [BTN.search, BTN.spin], [BTN.confess, BTN.wall], [BTN.match, BTN.opinion], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
+const lobbyKb = () => kb([[BTN.game], [BTN.santa, BTN.flirt], [BTN.predict, BTN.spin], [BTN.search], [BTN.confess, BTN.wall], [BTN.match, BTN.opinion], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
 const chatKb = () => kb([[BTN.next, BTN.stop], [BTN.gift, BTN.reveal], [BTN.tod, BTN.report]]);
 const searchKb = () => kb([[BTN.cancel], [BTN.game]]);
 function menuFor(id) {
@@ -497,6 +501,7 @@ async function onboardAge(id, text) {
   if (confessTo) return askConfess(id, confessTo);
   // Прийшов за тестом чи «думкою» друга — одразу питання.
   const quizRow = one("select quiz_with, quiz_kind from users where id = ? and quiz_at > ?", id, nowSec() - 3600);
+  if (quizRow?.quiz_with && quizRow.quiz_kind === "s") return showSanta(id, one("select id, first_name from users where id = ?", quizRow.quiz_with));
   if (quizRow?.quiz_with && quizRow.quiz_kind === "p") return showPredict(id, one("select first_name from users where id = ?", quizRow.quiz_with));
   if (quizRow?.quiz_with) return startQuizFor(id, quizRow.quiz_kind === "o" ? "o" : "m", quizRow.quiz_with);
   // Одразу в гру — там уже хтось є (або боти), щоб людина не губилась у меню.
@@ -1271,6 +1276,147 @@ export async function showPredict(id, fromFriend = null) {
   ] });
 }
 
+// ---------- 🎅 Таємний Санта ----------
+// Запис до 20 грудня. 20-го о 12:00 (Київ) усі учасники стають у випадкове коло: кожен анонімно пише
+// своєму підопічному, а той може відповісти Санті. Хто записався пізніше — вбудовується в коло.
+// 31 грудня з 23:00 Санта може розкрити себе підопічному.
+const SANTA_MATCH = "2026-12-20";
+const SANTA_REVEAL = "2026-12-31";
+const SANTA_END = "2027-01-07";
+const SANTA_MAX = 600;
+const SANTA_PER_DAY = 40;
+const santaCount = () => one("select count(*) as n from santa")?.n ?? 0;
+const santaStarted = () => Boolean(one("select 1 as x from santa where recipient_id is not null limit 1"));
+const santaRevealOpen = () => { const { day, hm } = kyivNow(); return day > SANTA_REVEAL || (day === SANTA_REVEAL && hm >= "23:00"); };
+function santaShareKb(id) {
+  const code0 = one("select invite_code from users where id = ?", id)?.invite_code ?? "";
+  const link = `https://t.me/${BOT_USERNAME}?start=s_${code0}`;
+  return [{ text: "📨 Запросити друзів у Санту", url: shareUrl(link, L(langOf(id), "🎅 Грай зі мною в Таємного Санту! Анонімні побажання до Нового року 🎁")) }];
+}
+export async function showSanta(id, inviter = null) {
+  const me = one("select adult, banned from users where id = ?", id);
+  if (me?.banned) return send(id, "Доступ до бота обмежено.");
+  if (!me?.adult) return showAge(id);
+  if (kyivDay() >= SANTA_END) return showLobby(id, "🎅 Таємний Санта завершився. До наступного Нового року! 🎄");
+  const row = one("select recipient_id, revealed from santa where user_id = ?", id);
+  const n = santaCount();
+  const intro = inviter ? `🎅 ${nameFor(inviter)} кличе тебе в Таємного Санту!\n\n` : "";
+  if (!row) {
+    return send(id, `${intro}🎅 Таємний Санта в «Невідомому»\n\n20 грудня бот анонімно дасть тобі підопічного — випадкову людину з клубу. До Нового року пиши йому побажання, компліменти й підказки, а тобі писатиме твій Санта 🤫\n31 грудня о 23:00 можна розкрити себе.\n\nУже записалось: ${n}`, { inline_keyboard: [
+      [{ text: "✅ Записатися", callback_data: inviter?.id ? `santa:join:${inviter.id}` : "santa:join" }],
+      santaShareKb(id),
+    ] });
+  }
+  if (!row.recipient_id) {
+    return send(id, `🎅 Ти в грі! Учасників: ${n}\n\n20 грудня отримаєш свого підопічного. Запроси друзів — що більше людей, то цікавіше 🎁`, { inline_keyboard: [santaShareKb(id)] });
+  }
+  const kbRows = [[{ text: "✍️ Написати підопічному", callback_data: "santa:w" }]];
+  if (santaRevealOpen() && !row.revealed) kbRows.push([{ text: "🎭 Розкрити себе", callback_data: "santa:rev" }]);
+  kbRows.push(santaShareKb(id));
+  await send(id, `🎅 Таємний Санта · учасників: ${n}\n\nУ тебе є підопічний — анонімна людина з клубу. Пиши йому побажання й підказки до Нового року. Він(вона) може відповісти, але не знає, хто ти 🤫\n\n31 грудня о 23:00 зможеш розкрити себе 🎭`, { inline_keyboard: kbRows });
+}
+async function santaJoin(id, refId) {
+  const ref = refId && refId !== id && one("select 1 as x from santa where user_id = ?", refId) ? refId : null;
+  if (!run("insert into santa (user_id, joined_at, ref_id) values (?, ?, ?) on conflict do nothing", id, nowSec(), ref).changes) return showSanta(id);
+  // Коло вже є — вбудовуємось: випадковий A→B стає A→я→B.
+  if (santaStarted()) {
+    const links = q("select user_id, recipient_id from santa where recipient_id is not null and user_id <> ?", id);
+    const a = links[randomInt(links.length)];
+    run("update santa set recipient_id = ? where user_id = ?", id, a.user_id);
+    run("update santa set recipient_id = ? where user_id = ?", a.recipient_id, id);
+  }
+  if (ref) {
+    const meRow = one("select first_name from users where id = ?", id);
+    try { await send(ref, `🎅 ${nameFor(meRow)} записався(лась) у Таємного Санту за твоїм запрошенням! Учасників: ${santaCount()}`); }
+    catch (err) { if (!isGone(err)) console.error("[bot] santa ref", err.message); }
+  }
+  return showSanta(id);
+}
+async function onSantaCallback(id, data, queryId) {
+  const [, action, arg] = data.split(":");
+  const me = one("select adult, banned, status from users where id = ?", id);
+  if (!me?.adult || me.banned) { await tg("answerCallbackQuery", { callback_query_id: queryId }); return showLobby(id); }
+  if (action === "join") { await tg("answerCallbackQuery", { callback_query_id: queryId, text: tr(id, "🎅 Ти в грі!") }); return santaJoin(id, /^\d{1,20}$/.test(arg ?? "") ? arg : null); }
+  const row = one("select recipient_id, revealed from santa where user_id = ?", id);
+  if (action === "w" || action === "r") {
+    await tg("answerCallbackQuery", { callback_query_id: queryId });
+    if (me.status === "chat") return send(id, "Спочатку заверши поточний діалог.");
+    const target = action === "w" ? row?.recipient_id : one("select user_id from santa where recipient_id = ?", id)?.user_id;
+    if (!target) return showSanta(id);
+    run("update users set pending = ? where id = ?", `santa_${action}`, id);
+    return send(id, action === "w" ? "🎅 Напиши повідомлення своєму підопічному. Він(вона) не дізнається, що це ти 🤫" : "🎁 Напиши відповідь своєму Таємному Санті:", cancelKb);
+  }
+  if (action === "block") {
+    const other = arg === "w" ? one("select user_id from santa where recipient_id = ?", id)?.user_id : row?.recipient_id;
+    if (other) run("insert into reports (reporter_id, target_id, created_at) values (?, ?, ?)", id, other, nowSec());
+    return tg("answerCallbackQuery", { callback_query_id: queryId, text: tr(id, "🚫 Більше не отримуватимеш повідомлень від цієї людини."), show_alert: true });
+  }
+  if (action === "rev") {
+    await tg("answerCallbackQuery", { callback_query_id: queryId });
+    if (!row?.recipient_id) return showSanta(id);
+    if (!santaRevealOpen()) return send(id, "🎭 Розкрити себе можна 31 грудня з 23:00 🎄");
+    if (!run("update santa set revealed = 1 where user_id = ? and revealed = 0", id).changes) return send(id, "🎭 Ти вже розкрив(ла) себе.");
+    const meRow = one("select first_name, username from users where id = ?", id);
+    try {
+      await send(row.recipient_id, `🎭 Твій Таємний Санта розкрив себе: це ${nameFor(meRow)}! 🎅🎄`, { inline_keyboard: [[{ text: "💬 Написати", url: meRow?.username ? `https://t.me/${meRow.username}` : `tg://user?id=${id}` }]] });
+      await send(id, "🎭 Готово! Твій підопічний дізнався, що це ти. З Новим роком! 🎄");
+    } catch (err) { if (isGone(err)) return send(id, "Не вдалося: ця людина вимкнула бота."); throw err; }
+    return;
+  }
+  await tg("answerCallbackQuery", { callback_query_id: queryId });
+}
+async function santaSend(id, text, dir) {
+  run("update users set pending = null where id = ?", id);
+  const target = dir === "w" ? one("select recipient_id from santa where user_id = ?", id)?.recipient_id : one("select user_id from santa where recipient_id = ?", id)?.user_id;
+  if (!target) return showSanta(id);
+  const other = one("select banned from users where id = ?", target);
+  if (!other || other.banned) return showLobby(id, "Цієї людини вже немає в боті.");
+  if (one("select 1 as x from reports where reporter_id = ? and target_id = ?", target, id)) return showLobby(id, "Ця людина не приймає від тебе повідомлень.");
+  const body = String(text).trim().slice(0, SANTA_MAX);
+  if (!body) return showSanta(id);
+  const today = kyivDay();
+  const c = one("select day, sent from santa where user_id = ?", id);
+  if (c?.day === today && c.sent >= SANTA_PER_DAY) return showLobby(id, "На сьогодні досить повідомлень. Повертайся завтра 🎅");
+  run("update santa set day = ?, sent = case when day = ? then sent + 1 else 1 end where user_id = ?", today, today, id);
+  try {
+    if (dir === "w") await send(target, `🎅 Повідомлення від твого Таємного Санти:\n\n${body}`, { inline_keyboard: [[{ text: "↩️ Відповісти Санті", callback_data: "santa:r" }], [{ text: "🚫 Заблокувати", callback_data: "santa:block:w" }]] });
+    else await send(target, `🎁 Відповідь від твого підопічного:\n\n${body}`, { inline_keyboard: [[{ text: "✍️ Написати ще", callback_data: "santa:w" }], [{ text: "🚫 Заблокувати", callback_data: "santa:block:r" }]] });
+  } catch (err) {
+    if (isGone(err)) return showLobby(id, "Не вдалося доставити: ця людина вимкнула бота.");
+    throw err;
+  }
+  await send(id, "✅ Надіслано анонімно 🎅", { inline_keyboard: [[{ text: dir === "w" ? "✍️ Написати ще" : "↩️ Відповісти ще", callback_data: `santa:${dir}` }]] });
+}
+// Розподіл кола (раз, від 20 грудня 12:00, коли учасників ≥3) і нагадування про розкриття 31-го о 23:00.
+let santaBusy = false;
+async function santaTick() {
+  const { day, hm } = kyivNow();
+  if (santaBusy || day < SANTA_MATCH || day >= SANTA_END) return;
+  const doMatch = hm >= "12:00" && !santaStarted() && santaCount() >= 3;
+  const doReveal = santaRevealOpen() && day === SANTA_REVEAL && santaStarted();
+  if (!doMatch && !doReveal) return;
+  if (!run("insert into party_log (day) values (?) on conflict do nothing", day + (doMatch ? ":santa" : ":santa-rev")).changes) return;
+  santaBusy = true;
+  try {
+    let ids = [];
+    if (doMatch) {
+      ids = q("select s.user_id as id from santa s join users u on u.id = s.user_id where u.banned = 0").map((r) => r.id);
+      for (let i = ids.length - 1; i > 0; i--) { const j = randomInt(i + 1); [ids[i], ids[j]] = [ids[j], ids[i]]; }
+      ids.forEach((u, i) => run("update santa set recipient_id = ? where user_id = ?", ids[(i + 1) % ids.length], u));
+    } else ids = q("select user_id as id from santa where revealed = 0 and recipient_id is not null").map((r) => r.id);
+    let sent = 0;
+    for (const u of ids) {
+      try {
+        if (doMatch) await send(u, "🎅 Таємний Санта почався!\n\nУ тебе є підопічний — випадкова людина з клубу. Напиши йому перше анонімне побажання 🎁 А тобі вже пише твій Санта 🤫", { inline_keyboard: [[{ text: "✍️ Написати підопічному", callback_data: "santa:w" }]] });
+        else await send(u, "🎭 Час розкриття! Хочеш, щоб твій підопічний дізнався, хто його Таємний Санта? 🎄", { inline_keyboard: [[{ text: "🎭 Розкрити себе", callback_data: "santa:rev" }]] });
+        sent++;
+      } catch (err) { if (!isGone(err)) console.error("[bot] santa tick", err.message); }
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    console.info(`[bot] санта: ${doMatch ? "розподіл" : "розкриття"}, повідомлено ${sent}`);
+  } finally { santaBusy = false; }
+}
+
 // ---------- 🎲 Правда чи дія в анонімному чаті ----------
 const TRUTHS = [
   "Що тебе найбільше приваблює в людях?", "Твоє найнезручніше побачення?", "Коли ти востаннє закохувався(лась)?",
@@ -1957,6 +2103,7 @@ export async function partyTick(startEvent) {
   await weeklyTopTick();
   await streakReminderTick();
   await contestTick();
+  await santaTick();
   if (hm < PARTY_INVITE || hm >= PARTY_START || partyBusy) return;
   if (!run("insert into party_log (day) values (?) on conflict do nothing", day).changes) return;
   partyBusy = true;
@@ -2399,6 +2546,23 @@ async function onCommand(chatId, id, name, args, from) {
         return askConfess(id, owner.id);
       }
     }
+    // 🎅 ?start=s_<код> — друг кличе в Таємного Санту.
+    if (startCode.startsWith("s_")) {
+      const owner = one("select id, first_name from users where invite_code = ? limit 1", startCode.slice(2).replace(/[^a-z0-9]/gi, "").slice(0, 12));
+      if (owner && owner.id !== id) {
+        if (me.status === "new") run("update users set invited_by = ? where id = ? and invited_by is null and invite_rewarded = 0", owner.id, id);
+        run("update users set quiz_with = ?, quiz_kind = 's', quiz_at = ? where id = ?", owner.id, nowSec(), id);
+        if (me.banned) return send(chatId, "Доступ до бота обмежено.");
+        if (!me.lang) run("update users set lang = ? where id = ? and lang is null", guessLang(me.language_code), id);
+        if (!me.adult) {
+          await send(chatId, `🎅 ${nameFor(owner)} кличе тебе в Таємного Санту!\n\nДва швидкі питання — і записуйся 🎁`, { remove_keyboard: true });
+          return showAge(chatId);
+        }
+        run("update users set status = 'lobby' where id = ? and status = 'new'", id);
+        return showSanta(id, owner);
+      }
+      if (owner) return showSanta(id);
+    }
     // 🔮 ?start=p_<код> — передбачення від друга.
     if (startCode.startsWith("p_")) {
       const owner = one("select id, first_name from users where invite_code = ? limit 1", startCode.slice(2).replace(/[^a-z0-9]/gi, "").slice(0, 12));
@@ -2491,6 +2655,7 @@ async function onCommand(chatId, id, name, args, from) {
   if (name === "match" || name === "test") { ensure(id, from); return showMatchTest(id); }
   if (name === "opinion" || name === "me") { ensure(id, from); return showOpinions(id); }
   if (name === "predict" || name === "2027") { ensure(id, from); return showPredict(id); }
+  if (name === "santa") { ensure(id, from); return showSanta(id); }
   if (name === "tod") { ensure(id, from); return truthOrDare(id); }
   if (name === "report") { ensure(id, from); return reportPartner(id); }
   if (name === "rules") return showRules(id);
@@ -2509,6 +2674,7 @@ async function onText(message, id, text) {
   if (me.banned) return send(id, "Доступ до бота обмежено.");
   if (!me.adult) return me.pending === "onb_age" ? onboardAge(id, text) : showAge(id);
   const pending = one("select pending from users where id = ?", id)?.pending;
+  if ((pending === "santa_w" || pending === "santa_r") && me.status !== "chat") return santaSend(id, text, pending === "santa_w" ? "w" : "r");
   if (pending === "confess" && me.status !== "chat") return deliverConfession(id, text);
   if (pending === "wallpost" && me.status !== "chat") return savePost(id, "wall", text);
   if (pending === "qotd" && me.status !== "chat") return savePost(id, "qotd", text);
@@ -2660,6 +2826,7 @@ export async function handleUpdate(update) {
       else if (data.startsWith("lang:")) { ensure(id, from); await setLanguage(id, data.slice(5), queryId); }
       else if (data.startsWith("conf:")) await onConfessCallback(id, data, queryId, from);
       else if (data.startsWith("wall:")) await onWallCallback(id, data, update.callback_query);
+      else if (data.startsWith("santa:")) { ensure(id, from); await onSantaCallback(id, data, queryId); }
       else if (data === "streak:go") { await tg("answerCallbackQuery", { callback_query_id: queryId, text: tr(id, "🔥 Серію продовжено!") }); await showLobby(id); }
       else if (data.startsWith("code:")) {
         await tg("answerCallbackQuery", { callback_query_id: queryId });
@@ -2751,7 +2918,7 @@ export async function handleUpdate(update) {
 const COMMANDS = [
   ["start", "Почати"], ["game", "Гра в бутилочку"], ["search", "Знайти співрозмовника"], ["next", "Наступний співрозмовник"],
   ["stop", "Завершити діалог"], ["profile", "Мій профіль"], ["form", "Заповнити анкету"], ["photo", "Завантажити фото"],
-  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["test", "Тест сумісності"], ["me", "Що про мене думають"], ["tod", "Правда чи дія"], ["predict", "Передбачення на 2027"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
+  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["test", "Тест сумісності"], ["me", "Що про мене думають"], ["tod", "Правда чи дія"], ["predict", "Передбачення на 2027"], ["santa", "Таємний Санта"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
   ["settings", "Налаштування"], ["language", "Змінити мову"], ["myid", "Мій Telegram ID"], ["stopnews", "Відписатись від новин"], ["startnews", "Знову отримувати новини"],
 ];
 export const commandList = (lang) => COMMANDS.map(([command, description]) => ({ command, description: L(lang, description) }));
