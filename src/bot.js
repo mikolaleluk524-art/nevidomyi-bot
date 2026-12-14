@@ -1939,6 +1939,15 @@ const FLIRT = {
   vika: { name: "😈 Вікторія", who: "загадкова й небезпечна; говорить натяками, інтригує, любить провокаційні питання" },
   max: { name: "😎 Макс", who: "впевнений хлопець із почуттям гумору; галантний, трохи нахабний, вміє робити компліменти" },
 };
+// Посилання-запрошення (зараховується як друг) і кнопка «Поділитися» з фразою персонажа.
+function flirtShareUrl(id, quote) {
+  const link = `https://t.me/${BOT_USERNAME}?start=t_${one("select invite_code from users where id = ?", id)?.invite_code ?? ""}`;
+  const q0 = String(quote).replace(/\s+/g, " ").trim();
+  const cut = q0.length > 180 ? q0.slice(0, 177) + "…" : q0;
+  return shareUrl(link, `${cut}\n\n${L(langOf(id), "💋 Пофліртуй і ти з ШІ в «Невідомому» 😏")}`);
+}
+// За кожного друга, що пройшов 18+, — ще FLIRT_FREE безкоштовних повідомлень на день (до 10 друзів).
+const flirtFreeLimit = (id) => FLIRT_FREE * (1 + Math.min(10, one("select count(*) as n from users where invited_by = ? and invite_rewarded = 1", id)?.n ?? 0));
 const flirtHistory = new Map(); // `${id}:${persona}` → [{ role, text }]
 const flirtBusy = new Set();
 function flirtSystem(id, key) {
@@ -1995,12 +2004,13 @@ async function flirtTalk(id, key, text) {
   const { day } = kyivNow();
   const premium = premiumActive(one("select premium_until from users where id = ?", id)?.premium_until);
   const used = one("select n from ai_usage where user_id = ? and day = ?", `f:${id}`, day)?.n ?? 0;
-  if (used >= (premium ? FLIRT_CAP : FLIRT_FREE)) {
+  const freeLimit = flirtFreeLimit(id);
+  if (used >= (premium ? FLIRT_CAP : freeLimit)) {
     const lang = langOf(id), nm = L(lang, p.name);
     if (premium) return send(id, `🤖 ${nm}: ${L(lang, "Ох, ти мене сьогодні заговорив(ла) 😅 Повертайся завтра!")}`);
-    return send(id, `🤖 ${nm}: ${L(lang, `Мені так цікаво з тобою… але безкоштовні ${FLIRT_FREE} повідомлень на сьогодні скінчились 🥺`)}
+    return send(id, `🤖 ${nm}: ${L(lang, `Мені так цікаво з тобою… але безкоштовні ${freeLimit} повідомлень на сьогодні скінчились 🥺`)}
 
-З 💎 Premium — фліртуємо без ліміту. Або повертайся завтра 😘`, { inline_keyboard: [[{ text: "💎 Premium", callback_data: "menu:premium" }], [{ text: "🔍 До живих людей", callback_data: "flirt:exit" }]] });
+З 💎 Premium — фліртуємо без ліміту. Або повертайся завтра 😘`, { inline_keyboard: [[{ text: "📨 Привести друга: +30 повідомлень щодня", url: flirtShareUrl(id, `🤖 ${nm.slice(3)}: ${L(lang, "Мені так цікаво з тобою…")}`) }], [{ text: "💎 Premium", callback_data: "menu:premium" }], [{ text: "🔍 До живих людей", callback_data: "flirt:exit" }]] });
   }
   run("insert into ai_usage (user_id, day, n) values (?, ?, 1) on conflict (user_id, day) do update set n = n + 1", `f:${id}`, day);
   const hk = `${id}:${key}`;
@@ -2019,8 +2029,10 @@ async function flirtTalk(id, key, text) {
   flirtHistory.set(hk, hist.slice(-20));
   const n = used + 1;
   // Раз на 10 повідомлень — нагадуємо про живих людей.
-  const extra = n % 10 === 0 ? { reply_markup: { inline_keyboard: [[{ text: "🔍 Спробувати з живою людиною", callback_data: "flirt:exit" }]] } } : {};
-  await tgRetry("sendMessage", { chat_id: id, text: `🤖 ${L(langOf(id), p.name).slice(3)}: ${answer}`, ...extra });
+  const who = L(langOf(id), p.name).slice(3);
+  const rows = [[{ text: tr(id, "📲 Поділитися"), url: flirtShareUrl(id, `🤖 ${who}: «${answer}»`) }]];
+  if (n % 10 === 0) rows.push([{ text: tr(id, "🔍 Спробувати з живою людиною"), callback_data: "flirt:exit" }]);
+  await tgRetry("sendMessage", { chat_id: id, text: `🤖 ${who}: ${answer}`, reply_markup: { inline_keyboard: rows } });
 }
 
 // 💡 Підказки для першого повідомлення: натиснув — питання пішло співрозмовнику.
