@@ -167,6 +167,7 @@ async function assistantRoute(req, res, path, url) {
     const promoId = body.gift ? createPromo(Number(body.gift.roses ?? 3), Number(body.gift.hours ?? 24), Number(body.gift.valid ?? 48)) : null;
     const total = broadcastAll(texts, promoId);
     if (total === null) return json(res, 409, { error: "busy", status: broadcastStatus });
+    if (total === 0) return json(res, 409, { error: "quiet_hours", hint: "Тихі години 23:00–09:00 (Київ): розсилку не починаємо." });
     console.info(`[admin] розсилка з монітора: ${total} отримувачів`);
     return json(res, 200, { started: true, total });
   }
@@ -248,6 +249,22 @@ export function adminRoutes(req, res) {
       const pending = db.prepare("select id, first_name, quiz_with, quiz_kind, quiz_at, adult, status from users where quiz_with is not null order by quiz_at desc limit 30").all();
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       res.end(JSON.stringify({ tests, pairs, pending }));
+    } finally {
+      db.close();
+    }
+    return true;
+  }
+
+  // 📊 Хто заблокував бота і що отримав останнім (після запуску обліку).
+  if (path === "/admin/blocks") {
+    const db = openReadOnly();
+    try {
+      const day = 86400;
+      const byKind = db.prepare("select coalesce(last_kind, 'нічого') as kind, count(*) as n, sum(last_auto_at is not null and at - last_auto_at < ?) as within24h from blocks group by 1 order by n desc").all(day);
+      const byAge = db.prepare("select case when at - joined_at < 3600 then 'перша година' when at - joined_at < 86400 then 'перша доба' when at - joined_at < 7 * 86400 then 'перший тиждень' else 'пізніше' end as age, count(*) as n from blocks group by 1 order by n desc").all();
+      const recent = db.prepare("select at, last_kind, last_auto_at, joined_at from blocks order by at desc limit 20").all();
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      res.end(JSON.stringify({ total: byKind.reduce((s, r) => s + r.n, 0), byKind, byAge, recent }));
     } finally {
       db.close();
     }
