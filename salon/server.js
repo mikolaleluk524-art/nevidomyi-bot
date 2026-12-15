@@ -761,9 +761,21 @@ async function adminApi(req, res, p, m, q) {
 
   if (m === "POST" && p === "/api/admin/bookings") {
     const body = await json(req);
-    const phone = normPhone(body.phone);
-    if (!phone || !String(body.name || "").trim()) throw new HttpError(400, "Вкажіть імʼя і телефон");
-    const c = upsertClient({ name: String(body.name).trim(), phone });
+    const name = String(body.name || "").trim();
+    if (!name) throw new HttpError(400, "Вкажіть імʼя клієнтки");
+    const rawPhone = String(body.phone || "").replace(/\D/g, "");
+    let phone = rawPhone.length > 3 ? normPhone(body.phone) : null;
+    if (rawPhone.length > 3 && !phone) throw new HttpError(400, "Номер телефону неправильний — виправте або залиште порожнім");
+    let c;
+    if (phone) c = upsertClient({ name, phone });
+    else {
+      // Без номера: та сама клієнтка за іменем або нова з номером-заглушкою (SMS їй не йде)
+      c = one("SELECT * FROM clients WHERE phone LIKE '+380666230824 #%' AND name = ? ORDER BY id DESC LIMIT 1", name);
+      if (!c) {
+        const used = all("SELECT phone FROM clients WHERE phone LIKE '+380666230824 #%'").map((r) => Number(r.phone.split("#")[1]) || 0);
+        c = upsertClient({ name, phone: "+380666230824 #" + (Math.max(0, ...used) + 1) });
+      }
+    }
     const b = createBooking({
       serviceId: Number(body.serviceId),
       addonIds: body.addons,

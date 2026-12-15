@@ -271,7 +271,7 @@ function manualBooking() {
     ${masters.length > 1 ? `<label class="f"><span>Майстер</span><select id="mm">${masters.map((m) => `<option value="${m.id}">${esc(m.name)}</option>`).join("")}</select></label>` : ""}
     <div class="two"><label class="f"><span>Дата</span><input type="date" id="md" value="${curDay}"></label><label class="f"><span>Час</span><input type="time" id="mt" value="10:00" step="300"></label></div>
     <label class="f"><span>Імʼя</span><input id="mn"></label>
-    <label class="f"><span>Телефон</span><input id="mp" type="tel" value="+380"></label>
+    <label class="f"><span>Телефон (можна не вписувати)</span><input id="mp" type="tel" placeholder="Без номера — SMS-нагадування не прийде"></label>
     <label class="f"><span>Коментар</span><input id="mc"></label>
     <div class="err" id="merr"></div>
     <button class="btn block" style="margin-top:14px" id="msave">Записати</button>`, (el, close) => {
