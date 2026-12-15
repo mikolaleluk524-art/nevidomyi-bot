@@ -257,6 +257,8 @@ function openDatabase() {
   // 🔕 Сповіщення: вимкнені типи, останнє автоматичне повідомлення і хто після чого заблокував бота.
   next.exec("create table if not exists mute (user_id text not null, kind text not null, primary key (user_id, kind))");
   if (!next.prepare("pragma table_info(users)").all().some((c) => c.name === "last_auto_kind")) next.exec("alter table users add column last_auto_kind text; alter table users add column last_auto_at integer");
+  // 💋 З ким людина фліртувала востаннє і коли ШІ писала їй першою.
+  next.exec("create table if not exists flirt_last (user_id text primary key, persona text not null, day text not null, pinged_at integer)");
   next.exec("create table if not exists blocks (user_id text primary key, at integer not null, last_kind text, last_auto_at integer, joined_at integer, last_seen integer)");
   next.exec("create table if not exists usage (day text not null, action text not null, user_id text not null, primary key (day, action, user_id))");
   next.exec("create table if not exists spins (user_id text not null, day text not null, value integer not null, created_at integer not null, primary key (user_id, day))");
@@ -386,6 +388,7 @@ const MUTE_BTN = {
   party: { text: "🔕 Не кликати на вечірки", data: "party:off" },
   streak: { text: "🔕 Не нагадувати про серію", data: "mute:streak" },
   top: { text: "🔕 Не надсилати топ стіни", data: "mute:top" },
+  flirt: { text: "🔕 Не писати мені першою", data: "mute:flirt" },
   news: { text: "🔕 Вимкнути новини", data: "mute:news" },
 };
 const quietNow = () => { const { hm } = kyivNow(); return hm >= "23:00" || hm < "09:00"; };
@@ -410,9 +413,9 @@ async function autoSend(id, kind, text, markup) {
 async function onMuteCallback(id, kind, queryId) {
   await tg("answerCallbackQuery", { callback_query_id: queryId });
   if (kind === "news") { run("insert into optout (id) values (?) on conflict (id) do nothing", id); return send(id, "🔕 Новини вимкнено. Увімкнути знову: ⚙️ Налаштування."); }
-  if (!["streak", "top"].includes(kind)) return;
+  if (!["streak", "top", "flirt"].includes(kind)) return;
   run("insert into mute (user_id, kind) values (?, ?) on conflict do nothing", id, kind);
-  await send(id, kind === "streak" ? "🔕 Більше не нагадуватиму про серію. Увімкнути знову: ⚙️ Налаштування." : "🔕 Більше не надсилатиму топ стіни. Увімкнути знову: ⚙️ Налаштування.");
+  await send(id, kind === "streak" ? "🔕 Більше не нагадуватиму про серію. Увімкнути знову: ⚙️ Налаштування." : kind === "flirt" ? "🔕 ШІ-персонажі більше не писатимуть тобі першими." : "🔕 Більше не надсилатиму топ стіни. Увімкнути знову: ⚙️ Налаштування.");
 }
 
 function isGone(err) {
@@ -1805,6 +1808,7 @@ async function showSettings(id) {
     [{ text: off ? "🔔 Увімкнути новини" : "🔕 Вимкнути новини", callback_data: "menu:news" }],
     [{ text: one("select 1 as x from mute where user_id = ? and kind = 'streak'", id) ? "🔔 Нагадувати про серію" : "🔕 Не нагадувати про серію", callback_data: "menu:mstreak" }],
     [{ text: one("select 1 as x from mute where user_id = ? and kind = 'top'", id) ? "🔔 Надсилати топ стіни" : "🔕 Не надсилати топ стіни", callback_data: "menu:mtop" }],
+    [{ text: one("select 1 as x from mute where user_id = ? and kind = 'flirt'", id) ? "🔔 ШІ може писати першою" : "🔕 Не писати мені першою", callback_data: "menu:mflirt" }],
   ] });
 }
 
@@ -1998,6 +2002,38 @@ function flirtShareUrl(id, quote) {
 }
 // За кожного друга, що пройшов 18+, — ще FLIRT_FREE безкоштовних повідомлень на день (до 10 друзів).
 const flirtFreeLimit = (id) => FLIRT_FREE * (1 + Math.min(10, one("select count(*) as n from users where invited_by = ? and invite_rewarded = 1", id)?.n ?? 0));
+// 💌 ШІ пише першою: хто фліртував 1–7 днів тому і сьогодні не заходив — раз на 3 дні, увечері.
+const FLIRT_MISS = {
+  liza: "Ну і куди ти зник? 😏 Без наших суперечок тут нудно. Повертайся — доведи, що вмієш фліртувати.",
+  sofia: "Привіт 🥰 Я згадувала нашу розмову… Як твій день? Мені правда цікаво.",
+  vika: "Тсс… 😈 Я знаю, що ти про мене думав(ла). Зайдеш — розкажу, що думаю я.",
+  max: "Привіт 😎 Ти так раптово зникла… Я ще не встиг сказати тобі комплімент.",
+};
+let flirtPingBusy = false;
+async function flirtPingTick() {
+  const { day, hm } = kyivNow();
+  if (flirtPingBusy || hm < "18:00" || hm >= "21:00" || !process.env.GEMINI_API_KEY) return;
+  if (!run("insert into party_log (day) values (?) on conflict do nothing", day + ":flirt").changes) return;
+  flirtPingBusy = true;
+  try {
+    const rows = q("select f.user_id as id, f.persona from flirt_last f join users u on u.id = f.user_id where f.day < ? and f.day >= ? and coalesce(f.pinged_at, 0) < ? and u.adult = 1 and u.banned = 0 and u.status = 'lobby' and coalesce(u.last_seen, 0) < ?", day, prevDayN(day, 7), nowSec() - 3 * 86400, nowSec() - 12 * 3600);
+    let sent = 0;
+    for (const r of rows) {
+      const p = FLIRT[r.persona];
+      if (!p) continue;
+      try {
+        const lang = langOf(r.id);
+        if (await autoSend(r.id, "flirt", `🤖 ${L(lang, p.name)}: ${L(lang, FLIRT_MISS[r.persona])}`, { inline_keyboard: [[{ text: "💋 Відповісти", callback_data: `flirt:${r.persona}` }]] })) {
+          run("update flirt_last set pinged_at = ? where user_id = ?", nowSec(), r.id);
+          sent++;
+        }
+      } catch (err) { if (!isGone(err)) console.error("[bot] flirt ping", err.message); }
+      await new Promise((res) => setTimeout(res, 60));
+    }
+    if (sent) console.info(`[bot] флірт: ШІ написала першою ${sent}`);
+  } finally { flirtPingBusy = false; }
+}
+function prevDayN(day, n) { let d = day; for (let i = 0; i < n; i++) d = prevDay(d); return d; }
 const flirtHistory = new Map(); // `${id}:${persona}` → [{ role, text }]
 const flirtBusy = new Set();
 function flirtSystem(id, key) {
@@ -2063,6 +2099,7 @@ async function flirtTalk(id, key, text) {
 З 💎 Premium — фліртуємо без ліміту. Або повертайся завтра 😘`, { inline_keyboard: [[{ text: "📨 Привести друга: +30 повідомлень щодня", url: flirtShareUrl(id, `🤖 ${nm.slice(3)}: ${L(lang, "Мені так цікаво з тобою…")}`) }], [{ text: "💎 Premium", callback_data: "menu:premium" }], [{ text: "🔍 До живих людей", callback_data: "flirt:exit" }]] });
   }
   run("insert into ai_usage (user_id, day, n) values (?, ?, 1) on conflict (user_id, day) do update set n = n + 1", `f:${id}`, day);
+  run("insert into flirt_last (user_id, persona, day) values (?, ?, ?) on conflict (user_id) do update set persona = excluded.persona, day = excluded.day", id, key, day);
   const hk = `${id}:${key}`;
   const hist = flirtHistory.get(hk) ?? [];
   hist.push({ role: "user", text: String(text).slice(0, 800) });
@@ -2166,6 +2203,7 @@ export async function partyTick(startEvent) {
   await streakReminderTick();
   await contestTick();
   await santaTick();
+  await flirtPingTick();
   if (hm < PARTY_INVITE || hm >= PARTY_START || partyBusy) return;
   if (!run("insert into party_log (day) values (?) on conflict do nothing", day).changes) return;
   partyBusy = true;
@@ -2929,7 +2967,7 @@ export async function handleUpdate(update) {
         else if (item === "rules") await showRules(id);
         else if (item === "help") await showHelp(id);
         else if (item === "form" || item === "photo" || item === "game" || item === "invite" || item === "premium") await onCommand(id, id, item, "", from);
-        else if (item === "mstreak" || item === "mtop") {
+        else if (item === "mstreak" || item === "mtop" || item === "mflirt") {
           const kind = item.slice(1);
           const was = run("delete from mute where user_id = ? and kind = ?", id, kind).changes;
           if (!was) run("insert into mute (user_id, kind) values (?, ?) on conflict do nothing", id, kind);
