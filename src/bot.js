@@ -591,6 +591,7 @@ async function showLobby(chatId, lead) {
     const n = likesCount(String(chatId));
     if (n) text += `\n💘 Тебе вподобали: ${n} — /likes`;
     if (contestOn()) text += `\n🏆 Конкурс: приведи друзів — виграй Premium на місяць · /invite`;
+    if (kyivDay() < SANTA_MATCH && !one("select 1 as x from santa where user_id = ?", String(chatId))) text += `\n🎅 Таємний Санта: запис до 20 грудня · /santa`;
     const streak = streakOf(String(chatId));
     if (streak >= 2) text += `\n🔥 Серія: ${streak} дн. поспіль · подарунок на ${nextStreakGoal(streak)}-й день`;
     if (run("update users set welcome_back = 0 where id = ? and welcome_back = 1", String(chatId)).changes) text = welcomeBack(String(chatId)) + "\n\n" + text;
