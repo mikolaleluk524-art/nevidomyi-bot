@@ -288,6 +288,7 @@ export async function startTelegram() {
       description: "📒 Службовий зошит записів салону «Магія краси».\n\nНові записи, сторінка на кожен день і щоденна резервна копія — все тут.",
     }).catch(() => {});
     console.log("[tg] бот:", (await botInfo())?.username);
+    console.log("[tg] зошит отримують:", ownerChats().map((c) => `${c.name}${c.shared ? " (спільний)" : ""}`).join(", ") || "нікого", "| заявки на сайти:", getSecret("tg_studio_chat") ? "підключено" : "ні");
   } catch (e) {
     console.error("[tg] старт:", e.message);
     return;
