@@ -337,8 +337,8 @@ function spam(id) {
 const kb = (rows) => ({ keyboard: rows.map((r) => r.map((text) => ({ text }))), resize_keyboard: true, is_persistent: true });
 // «Гра» — звичайна кнопка, а не web_app: Mini App з кнопки клавіатури не отримує initData.
 // Бот відповідає інлайн-кнопкою, яка працює.
-const lobbyKb = () => kb([[BTN.game], [BTN.santa, BTN.flirt], [BTN.predict, BTN.spin], [BTN.kdp], [BTN.search], [BTN.confess, BTN.wall], [BTN.match, BTN.opinion], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
-const chatKb = () => kb([[BTN.next, BTN.stop], [BTN.gift, BTN.reveal], [BTN.tod, BTN.report]]);
+const lobbyKb = () => kb([[BTN.game], [BTN.kdp], [BTN.santa, BTN.flirt], [BTN.predict, BTN.spin], [BTN.search], [BTN.confess, BTN.match], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
+const chatKb = () => kb([[BTN.next, BTN.stop], [BTN.gift, BTN.reveal], [BTN.report]]);
 const searchKb = () => kb([[BTN.cancel], [BTN.game]]);
 function menuFor(id) {
   const status = one("select status from users where id = ?", String(id))?.status;
@@ -556,6 +556,7 @@ async function onboardAge(id, text) {
   if (confessTo) return askConfess(id, confessTo);
   // Прийшов за тестом чи «думкою» друга — одразу питання.
   const quizRow = one("select quiz_with, quiz_kind from users where id = ? and quiz_at > ?", id, nowSec() - 3600);
+  if (quizRow?.quiz_with && quizRow.quiz_kind === "k") return kdpRound(id, null, quizRow.quiz_with);
   if (quizRow?.quiz_with && quizRow.quiz_kind === "s") return showSanta(id, one("select id, first_name from users where id = ?", quizRow.quiz_with));
   if (quizRow?.quiz_with && quizRow.quiz_kind === "p") return showPredict(id, one("select first_name from users where id = ?", quizRow.quiz_with));
   if (quizRow?.quiz_with) return startQuizFor(id, quizRow.quiz_kind === "o" ? "o" : "m", quizRow.quiz_with);
@@ -987,6 +988,7 @@ async function showConfess(id) {
     [storyKb],
     [{ text: "📨 Поділитися посиланням", url: share }],
     [{ text: "📸 Картинка для сторіз вручну", callback_data: "conf:story" }],
+    [{ text: BTN.wall, callback_data: "menu:wall" }],
   ] });
 }
 
@@ -1171,7 +1173,7 @@ export async function showMatchTest(id) {
   const done = q("select m.score, u.first_name from quiz_match m join users u on u.id = m.friend_id where m.owner_id = ? order by m.created_at desc limit 5", id);
   const { link, kb } = quizShareKb(id, "m");
   const list = done.length ? "\n\nХто вже пройшов:\n" + done.map((r) => `${r.score}% — ${nameFor(r)}`).join("\n") : "\n\nПоки ніхто не пройшов. Надішли посилання друзям або виклади в сторіз 👇";
-  await send(id, `💘 Твій тест готовий!\n\nПосилання: ${link}${list}`, { inline_keyboard: [...kb, [{ text: "🔄 Пройти заново", callback_data: "mq:0::r" }]] });
+  await send(id, `💘 Твій тест готовий!\n\nПосилання: ${link}${list}`, { inline_keyboard: [...kb, [{ text: "🔄 Пройти заново", callback_data: "mq:0::r" }], [{ text: BTN.opinion, callback_data: "menu:opinion" }]] });
 }
 // 🔥 Що про мене думають: зведення відповідей і посилання.
 export async function showOpinions(id) {
@@ -1892,13 +1894,20 @@ function kdpCandidates(id) {
   if (list.length < 3 && want) list = [...list, ...q(`${base} order by random() limit 6`, id, since, id, recent).filter((u) => !list.some((x) => x.id === u.id))].slice(0, 3);
   return list.sort(() => Math.random() - 0.5);
 }
-export async function kdpRound(id, messageId = null) {
+function kdpShareBtn(id) {
+  const code0 = one("select invite_code from users where id = ?", id)?.invite_code ?? "";
+  return { text: "📨 Позвати друзів у гру", url: shareUrl(`https://t.me/${BOT_USERNAME}?start=k_${code0}`, L(langOf(id), "💋 Зіграй зі мною в «Поцілую · Побачення · Пропущу»! Можливо, я буду серед анкет 😏")) };
+}
+export async function kdpRound(id, messageId = null, inviterId = null) {
   const me = one("select adult, banned from users where id = ?", id);
   if (me?.banned) return send(id, "Доступ до бота обмежено.");
   if (!me?.adult) return showAge(id);
   const n = kdpPlays(id);
   if (n >= KDP_DAILY) return editOrSend(id, messageId, "💋 На сьогодні раунди закінчились.\nЗавтра будуть нові анкети 😉", { inline_keyboard: [[{ text: "🍾 Гра в бутилочку", callback_data: "menu:game" }]] });
-  const c = kdpCandidates(id);
+  let c = kdpCandidates(id);
+  // Прийшов за посиланням друга — друг (якщо анкета заповнена) серед трьох анкет.
+  const inv = inviterId && inviterId !== id ? one("select id, gender, profile_age, city, interests from users where id = ? and adult = 1 and banned = 0 and gender is not null and profile_age is not null", inviterId) : null;
+  if (inv) c = [inv, ...c.filter((u) => u.id !== inv.id)].slice(0, 3).sort(() => Math.random() - 0.5);
   if (c.length < 3) return editOrSend(id, messageId, "💋 Поки замало анкет для гри. Заглянь трохи пізніше 😉", { inline_keyboard: [] });
   const ids = c.map((u) => u.id).join(".");
   const text = ["💋 Поцілую · ☕ Побачення · ⏭ Пропущу", "", ...c.map((u, i) => `${KDP_NUM[i]} ${kdpCard(u)}`), "", "Кого б ти поцілував(ла)? 💋"].join("\n");
@@ -1956,6 +1965,7 @@ async function onKdpCallback(id, data, queryId, messageId) {
   if (!me?.gender || !me?.profile_age) lines.push("", "📝 Заповни анкету — тоді тебе теж зможуть обрати.");
   const left = KDP_DAILY - n - 1;
   const kb = left > 0 ? [[{ text: `💋 Ще раунд (${left})`, callback_data: "kdp:go" }]] : [];
+  kb.push([kdpShareBtn(id)]);
   if (!me?.gender || !me?.profile_age) kb.push([{ text: BTN.form, callback_data: "menu:form" }]);
   await send(id, lines.join("\n"), { inline_keyboard: kb });
 }
@@ -2270,6 +2280,7 @@ function startSpeedTimer(a, b) {
 // 🎉 Вечірка о 21:00 (Київ): о 20:50 кличемо тих, хто заходив за тиждень, о 21:00 — подвійні серця на годину.
 const PARTY_INVITE = "20:50";
 const PARTY_START = "21:00";
+const PARTY_INVITE_DAYS = [3, 5, 6];
 function kyivNow() {
   const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date()).map((p) => [p.type, p.value]));
   return { day: `${parts.year}-${parts.month}-${parts.day}`, hm: `${parts.hour}:${parts.minute}` };
@@ -2301,6 +2312,8 @@ export async function partyTick(startEvent) {
   await santaTick();
   await flirtPingTick();
   if (hm < PARTY_INVITE || hm >= PARTY_START || partyBusy) return;
+  // Запрошення — лише в Ср, Пт, Сб: щоденні сповіщення найчастіше закінчувались блокуванням. Вечірки — щодня.
+  if (!PARTY_INVITE_DAYS.includes(kyivWeekday())) return;
   if (!run("insert into party_log (day) values (?) on conflict do nothing", day).changes) return;
   partyBusy = true;
   try {
@@ -2748,6 +2761,22 @@ async function onCommand(chatId, id, name, args, from) {
         return askConfess(id, owner.id);
       }
     }
+    // 💋 ?start=k_<код> — друг кличе в «Поцілую · Побачення · Пропущу».
+    if (startCode.startsWith("k_")) {
+      const owner = one("select id, first_name from users where invite_code = ? limit 1", startCode.slice(2).replace(/[^a-z0-9]/gi, "").slice(0, 12));
+      if (owner && owner.id !== id) {
+        if (me.status === "new") run("update users set invited_by = ? where id = ? and invited_by is null and invite_rewarded = 0", owner.id, id);
+        run("update users set quiz_with = ?, quiz_kind = 'k', quiz_at = ? where id = ?", owner.id, nowSec(), id);
+        if (me.banned) return send(chatId, "Доступ до бота обмежено.");
+        if (!me.lang) run("update users set lang = ? where id = ? and lang is null", guessLang(me.language_code), id);
+        if (!me.adult) {
+          await send(chatId, `💋 ${nameFor(owner)} кличе тебе в гру «Поцілую · Побачення · Пропущу»!\n\nДва швидкі питання — і граємо 😏`, { remove_keyboard: true });
+          return showAge(chatId);
+        }
+        run("update users set status = 'lobby' where id = ? and status = 'new'", id);
+        return kdpRound(id, null, owner.id);
+      }
+    }
     // 🎅 ?start=s_<код> — друг кличе в Таємного Санту.
     if (startCode.startsWith("s_")) {
       const owner = one("select id, first_name from users where invite_code = ? limit 1", startCode.slice(2).replace(/[^a-z0-9]/gi, "").slice(0, 12));
@@ -3064,7 +3093,7 @@ export async function handleUpdate(update) {
         if (item === "lang") await showLanguage(id);
         else if (item === "rules") await showRules(id);
         else if (item === "help") await showHelp(id);
-        else if (item === "form" || item === "photo" || item === "game" || item === "invite" || item === "premium") await onCommand(id, id, item, "", from);
+        else if (item === "form" || item === "photo" || item === "game" || item === "invite" || item === "premium" || item === "wall" || item === "opinion") await onCommand(id, id, item, "", from);
         else if (item === "mstreak" || item === "mtop" || item === "mflirt") {
           const kind = item.slice(1);
           const was = run("delete from mute where user_id = ? and kind = ?", id, kind).changes;
