@@ -27,7 +27,8 @@ export function ownerChats() {
 }
 // Зошит — лише для одного Telegram (Марини Олександрівни): нове підключення замінює попереднє.
 function addChat(id, name) {
-  setSecret("tg_chats", JSON.stringify([{ id, name }]));
+  const shared = JSON.parse(getSecret("tg_chats") || "[]").filter((c) => c.shared && String(c.id) !== String(id));
+  setSecret("tg_chats", JSON.stringify([{ id, name }, ...shared]));
 }
 export function removeChat(id) {
   setSecret("tg_chats", JSON.stringify(JSON.parse(getSecret("tg_chats") || "[]").filter((c) => String(c.id) !== String(id))));
@@ -138,6 +139,15 @@ async function handle(update) {
 
   if (text.startsWith("/start")) {
     const code = text.split(" ")[1];
+    // Спільний доступ до зошита (чоловік Марини): додається поруч, Марину не відключає
+    const share = process.env.TG_SHARE_CODE?.trim();
+    if (share && code === `share_${share}`) {
+      const list = JSON.parse(getSecret("tg_chats") || "[]").filter((c) => String(c.id) !== String(chat));
+      list.push({ id: chat, name: [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(" ") || "Спільний доступ", shared: true });
+      setSecret("tg_chats", JSON.stringify(list));
+      await sendTo(chat, `✨ <b>Вам відкрито спільний доступ до зошита записів!</b>\n\nСюди приходитимуть ті самі повідомлення, що й Марині:\n• 📝 кожен новий запис і зміна\n• ☀️ о 7:00 — записи на сьогодні\n• 🌙 о 20:00 — записи на завтра\n• 🗄 копії бази\n\nКнопки внизу відкривають потрібну сторінку.`);
+      return sendTo(chat, dayPage(kyivNow().date));
+    }
     // Окремий чат для заявок на сайти (не зошит салону)
     const studio = process.env.TG_STUDIO_CODE?.trim();
     if (studio && code === `studio_${studio}`) {
@@ -148,7 +158,7 @@ async function handle(update) {
     // Код із кабінету або постійний код зі змінної TG_LINK_CODE (пряме посилання для власниці).
     // Працює, лише поки ніхто не підключений — потім зошит закріплено за одним Telegram.
     const validCode = code && (code === getSecret("tg_link_code") || code === process.env.TG_LINK_CODE?.trim());
-    if (validCode && !ownerChats().length) {
+    if (validCode && !ownerChats().some((c) => !c.shared)) {
       addChat(chat, [msg.from?.first_name, msg.from?.last_name].filter(Boolean).join(" ") || "Власниця");
       setSecret("tg_link_code", ""); // код одноразовий
       // Журнал починаємо з цього моменту (старі записи є в копії бази)

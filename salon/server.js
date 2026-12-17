@@ -663,7 +663,7 @@ async function adminApi(req, res, p, m, q) {
       bot: bot?.username || null,
       chats: ownerChats().map((c) => ({ id: String(c.id), name: c.name })),
       // Підключити можна лише один Telegram; щоб змінити — спершу відключити поточний
-      link: bot && !ownerChats().length ? `https://t.me/${bot.username}?start=${linkCode()}` : null,
+      link: bot && !ownerChats().some((c) => !c.shared) ? `https://t.me/${bot.username}?start=${linkCode()}` : null,
     });
   }
   const tcm = p.match(/^\/api\/admin\/telegram\/(-?\d+)$/);
