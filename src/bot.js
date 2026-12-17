@@ -58,6 +58,7 @@ const BTN = {
   predict: "🔮 Передбачення на 2027",
   flirt: "💋 Флірт з ШІ",
   santa: "🎅 Таємний Санта",
+  kdp: "💋 Поцілую · Побачення · Пропущу",
   match: "💘 Тест сумісності",
   opinion: "🔥 Що про мене думають",
   tod: "🎲 Правда чи дія",
@@ -88,6 +89,7 @@ const ACTIONS = {
   [BTN.predict]: "predict",
   [BTN.flirt]: "flirt",
   [BTN.santa]: "santa",
+  [BTN.kdp]: "kdp",
   [BTN.match]: "match",
   [BTN.opinion]: "opinion",
   [BTN.tod]: "tod",
@@ -258,6 +260,7 @@ function openDatabase() {
   next.exec("create table if not exists mute (user_id text not null, kind text not null, primary key (user_id, kind))");
   if (!next.prepare("pragma table_info(users)").all().some((c) => c.name === "last_auto_kind")) next.exec("alter table users add column last_auto_kind text; alter table users add column last_auto_at integer");
   // 💋 З ким людина фліртувала востаннє і коли ШІ писала їй першою.
+  next.exec("create table if not exists kdp_plays (user_id text not null, day text not null, n integer not null default 0, primary key (user_id, day))");
   next.exec("create table if not exists flirt_last (user_id text primary key, persona text not null, day text not null, pinged_at integer)");
   next.exec("create table if not exists blocks (user_id text primary key, at integer not null, last_kind text, last_auto_at integer, joined_at integer, last_seen integer)");
   next.exec("create table if not exists usage (day text not null, action text not null, user_id text not null, primary key (day, action, user_id))");
@@ -334,7 +337,7 @@ function spam(id) {
 const kb = (rows) => ({ keyboard: rows.map((r) => r.map((text) => ({ text }))), resize_keyboard: true, is_persistent: true });
 // «Гра» — звичайна кнопка, а не web_app: Mini App з кнопки клавіатури не отримує initData.
 // Бот відповідає інлайн-кнопкою, яка працює.
-const lobbyKb = () => kb([[BTN.game], [BTN.santa, BTN.flirt], [BTN.predict, BTN.spin], [BTN.search], [BTN.confess, BTN.wall], [BTN.match, BTN.opinion], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
+const lobbyKb = () => kb([[BTN.game], [BTN.santa, BTN.flirt], [BTN.predict, BTN.spin], [BTN.kdp], [BTN.search], [BTN.confess, BTN.wall], [BTN.match, BTN.opinion], [BTN.qotd, BTN.top], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
 const chatKb = () => kb([[BTN.next, BTN.stop], [BTN.gift, BTN.reveal], [BTN.tod, BTN.report]]);
 const searchKb = () => kb([[BTN.cancel], [BTN.game]]);
 function menuFor(id) {
@@ -389,6 +392,7 @@ const MUTE_BTN = {
   streak: { text: "🔕 Не нагадувати про серію", data: "mute:streak" },
   top: { text: "🔕 Не надсилати топ стіни", data: "mute:top" },
   flirt: { text: "🔕 Не писати мені першою", data: "mute:flirt" },
+  kdp: { text: "🔕 Не сповіщати про гру", data: "mute:kdp" },
   news: { text: "🔕 Вимкнути новини", data: "mute:news" },
 };
 const quietNow = () => { const { hm } = kyivNow(); return hm >= "23:00" || hm < "09:00"; };
@@ -413,9 +417,9 @@ async function autoSend(id, kind, text, markup) {
 async function onMuteCallback(id, kind, queryId) {
   await tg("answerCallbackQuery", { callback_query_id: queryId });
   if (kind === "news") { run("insert into optout (id) values (?) on conflict (id) do nothing", id); return send(id, "🔕 Новини вимкнено. Увімкнути знову: ⚙️ Налаштування."); }
-  if (!["streak", "top", "flirt"].includes(kind)) return;
+  if (!["streak", "top", "flirt", "kdp"].includes(kind)) return;
   run("insert into mute (user_id, kind) values (?, ?) on conflict do nothing", id, kind);
-  await send(id, kind === "streak" ? "🔕 Більше не нагадуватиму про серію. Увімкнути знову: ⚙️ Налаштування." : kind === "flirt" ? "🔕 ШІ-персонажі більше не писатимуть тобі першими." : "🔕 Більше не надсилатиму топ стіни. Увімкнути знову: ⚙️ Налаштування.");
+  await send(id, kind === "streak" ? "🔕 Більше не нагадуватиму про серію. Увімкнути знову: ⚙️ Налаштування." : kind === "flirt" ? "🔕 ШІ-персонажі більше не писатимуть тобі першими." : kind === "kdp" ? "🔕 Більше не сповіщатиму, що тебе обрали в грі." : "🔕 Більше не надсилатиму топ стіни. Увімкнути знову: ⚙️ Налаштування.");
 }
 
 function isGone(err) {
@@ -1865,6 +1869,97 @@ async function onLike(id, yes, tok, queryId) {
   } catch (err) { if (!isGone(err)) console.error("[bot] mutual", err.message); }
 }
 
+// 💋 «Поцілую · Побачення · Пропущу»: 3 анкети з клубу, кожному — одна роль. 💋 і ☕ = симпатія (likes);
+// якщо людина теж обрала тебе (або поставила ❤️) — взаємна симпатія і чат. Безкоштовно, 10 раундів на день.
+const KDP_DAILY = 10;
+const KDP_NUM = ["1️⃣", "2️⃣", "3️⃣"];
+const kdpPlays = (id) => one("select n from kdp_plays where user_id = ? and day = ?", id, kyivDay())?.n ?? 0;
+function kdpCard(u) {
+  const g = u.gender === "Жінка" ? "👩" : u.gender === "Чоловік" ? "👨" : "🙂";
+  const interests = (u.interests ?? "").split(",").map((x) => x.trim()).filter(Boolean).slice(0, 2).join(", ");
+  return `${g} ${u.profile_age}${u.city ? ` · ${u.city}` : ""}${interests ? ` · ${interests}` : ""}`;
+}
+function kdpCandidates(id) {
+  const me = one("select gender, look_gender from users where id = ?", id) ?? {};
+  const want = me.look_gender && me.look_gender !== "Будь-хто" ? me.look_gender : me.gender === "Чоловік" ? "Жінка" : me.gender === "Жінка" ? "Чоловік" : null;
+  const base = "select id, gender, profile_age, city, interests from users where adult = 1 and banned = 0 and id <> ? and gender is not null and profile_age is not null and last_seen > ? and id not in (select to_id from likes where from_id = ? and created_at > ?)";
+  const since = nowSec() - 30 * 86400, recent = nowSec() - 3 * 86400;
+  // Ті, хто вже обрав мене, — частіше в раунді: так взаємність трапляється частіше.
+  const fans = q(`${base} and id in (select from_id from likes where to_id = ? and created_at > ?)${want ? " and gender = ?" : ""} order by random() limit 1`, ...[id, since, id, recent, id, recent, ...(want ? [want] : [])]);
+  const taken = new Set(fans.map((u) => u.id));
+  let rest = q(`${base}${want ? " and gender = ?" : ""} order by random() limit 6`, ...[id, since, id, recent, ...(want ? [want] : [])]).filter((u) => !taken.has(u.id));
+  let list = [...fans, ...rest].slice(0, 3);
+  if (list.length < 3 && want) list = [...list, ...q(`${base} order by random() limit 6`, id, since, id, recent).filter((u) => !list.some((x) => x.id === u.id))].slice(0, 3);
+  return list.sort(() => Math.random() - 0.5);
+}
+export async function kdpRound(id, messageId = null) {
+  const me = one("select adult, banned from users where id = ?", id);
+  if (me?.banned) return send(id, "Доступ до бота обмежено.");
+  if (!me?.adult) return showAge(id);
+  const n = kdpPlays(id);
+  if (n >= KDP_DAILY) return editOrSend(id, messageId, "💋 На сьогодні раунди закінчились.\nЗавтра будуть нові анкети 😉", { inline_keyboard: [[{ text: "🍾 Гра в бутилочку", callback_data: "menu:game" }]] });
+  const c = kdpCandidates(id);
+  if (c.length < 3) return editOrSend(id, messageId, "💋 Поки замало анкет для гри. Заглянь трохи пізніше 😉", { inline_keyboard: [] });
+  const ids = c.map((u) => u.id).join(".");
+  const text = ["💋 Поцілую · ☕ Побачення · ⏭ Пропущу", "", ...c.map((u, i) => `${KDP_NUM[i]} ${kdpCard(u)}`), "", "Кого б ти поцілував(ла)? 💋"].join("\n");
+  return editOrSend(id, messageId, text, { inline_keyboard: [c.map((_, i) => ({ text: `💋 ${KDP_NUM[i]}`, callback_data: `kdp:k:${ids}:${i}` }))] });
+}
+async function kdpPick(id, target, kind) {
+  run("insert into likes (from_id, to_id, created_at) values (?, ?, ?) on conflict do update set created_at = excluded.created_at", id, target, nowSec());
+  const mutual = one("select 1 as x from likes where from_id = ? and to_id = ? and created_at > ?", target, id, nowSec() - 3 * 86400);
+  if (mutual) {
+    run("delete from likes where (from_id = ? and to_id = ?) or (from_id = ? and to_id = ?)", id, target, target, id);
+    const req = code(8);
+    run("delete from requests where from_id = ? and to_id = ?", id, target);
+    run("insert into requests (id, from_id, to_id) values (?, ?, ?)", req, id, target);
+    await send(id, "💞 Взаємна симпатія! Ця людина теж обрала тебе.\nЯ запропонував їй поспілкуватись — чекай.");
+    try { await send(target, "💞 Взаємна симпатія! Людина, яку ти обрав(ла), теж обрала тебе.\nПоспілкуватись?", { inline_keyboard: [[{ text: "💬 Так, до чату", callback_data: `meet:yes:${req}` }, { text: "Ні", callback_data: `meet:no:${req}` }]] }); }
+    catch (err) { if (!isGone(err)) console.error("[bot] kdp mutual", err.message); }
+    return true;
+  }
+  const last = one("select at from like_notify where user_id = ?", target)?.at ?? 0;
+  if (nowSec() - last < 6 * 3600) return false;
+  try {
+    const sent = await autoSend(target, "kdp", kind === "k" ? "😏 Тебе обрали для 💋 поцілунку в грі «Поцілую · Побачення · Пропущу»!\nЗіграй і ти: якщо обереш цю людину у відповідь — відкриється чат 💞" : "😏 Тебе запросили на ☕ побачення в грі «Поцілую · Побачення · Пропущу»!\nЗіграй і ти: якщо обереш цю людину у відповідь — відкриється чат 💞", { inline_keyboard: [[{ text: "💋 Зіграти", callback_data: "kdp:go" }]] });
+    if (sent) run("insert into like_notify (user_id, at) values (?, ?) on conflict (user_id) do update set at = excluded.at", target, nowSec());
+  } catch (err) { if (!isGone(err)) console.error("[bot] kdp notify", err.message); }
+  return false;
+}
+async function onKdpCallback(id, data, queryId, messageId) {
+  await tg("answerCallbackQuery", { callback_query_id: queryId });
+  const [, step, raw = "", a, b] = data.split(":");
+  if (step === "go") return kdpRound(id);
+  if (step === "n") return kdpRound(id, messageId);
+  const ids = raw.split(".").filter((x) => /^-?\d{1,20}$/.test(x));
+  const k = Number(a), d = Number(b);
+  if (ids.length !== 3 || ids.includes(id) || !(k >= 0 && k < 3)) return;
+  const rows = ids.map((x) => one("select id, gender, profile_age, city, interests from users where id = ? and adult = 1 and banned = 0 and profile_age is not null", x));
+  if (rows.some((r) => !r)) return kdpRound(id, messageId);
+  const head = ["💋 Поцілую · ☕ Побачення · ⏭ Пропущу", "", ...rows.map((u, i) => `${KDP_NUM[i]} ${kdpCard(u)}`), ""];
+  if (step === "k") {
+    const left = [0, 1, 2].filter((i) => i !== k);
+    return editOrSend(id, messageId, [...head, `💋 — ${KDP_NUM[k]}`, "З ким на побачення? ☕"].join("\n"), { inline_keyboard: [left.map((i) => ({ text: `☕ ${KDP_NUM[i]}`, callback_data: `kdp:d:${raw}:${k}:${i}` }))] });
+  }
+  if (step !== "d" || !(d >= 0 && d < 3) || d === k) return;
+  // Раунд зараховується один раз: повторне натискання на старе повідомлення нічого не дасть.
+  const n = kdpPlays(id);
+  if (n >= KDP_DAILY) return kdpRound(id, messageId);
+  const done = one("select 1 as x from likes where from_id = ? and to_id = ? and created_at > ?", id, ids[k], nowSec() - 60);
+  if (done) return;
+  run("insert into kdp_plays (user_id, day, n) values (?, ?, 1) on conflict (user_id, day) do update set n = n + 1", id, kyivDay());
+  const s = [0, 1, 2].find((i) => i !== k && i !== d);
+  await editOrSend(id, messageId, [...head, `💋 ${KDP_NUM[k]} · ☕ ${KDP_NUM[d]} · ⏭ ${KDP_NUM[s]}`].join("\n"), { inline_keyboard: [] });
+  const m1 = await kdpPick(id, ids[k], "k");
+  const m2 = await kdpPick(id, ids[d], "d");
+  const me = one("select gender, profile_age from users where id = ?", id);
+  const lines = [m1 || m2 ? "Є взаємність! 💞" : "Збережено 😉 Якщо хтось із них обере тебе у відповідь — відкриється чат 💞"];
+  if (!me?.gender || !me?.profile_age) lines.push("", "📝 Заповни анкету — тоді тебе теж зможуть обрати.");
+  const left = KDP_DAILY - n - 1;
+  const kb = left > 0 ? [[{ text: `💋 Ще раунд (${left})`, callback_data: "kdp:go" }]] : [];
+  if (!me?.gender || !me?.profile_age) kb.push([{ text: BTN.form, callback_data: "menu:form" }]);
+  await send(id, lines.join("\n"), { inline_keyboard: kb });
+}
+
 // 💘 «Тебе вподобали»: тизер одразу після ❤️, а хто саме — за зірки (з можливістю написати).
 const LIKES_STARS = 15;
 const likersOf = (id) => q("select l.from_id, u.gender, u.profile_age, u.city from likes l join users u on u.id = l.from_id where l.to_id = ? and l.created_at > ? and u.banned = 0 order by l.created_at desc limit 10", id, nowSec() - 7 * 86400);
@@ -2763,6 +2858,7 @@ async function onCommand(chatId, id, name, args, from) {
   if (name === "opinion" || name === "me") { ensure(id, from); return showOpinions(id); }
   if (name === "predict" || name === "2027") { ensure(id, from); return showPredict(id); }
   if (name === "santa") { ensure(id, from); return showSanta(id); }
+  if (name === "kdp" || name === "kiss") { ensure(id, from); return kdpRound(id); }
   if (name === "tod") { ensure(id, from); return truthOrDare(id); }
   if (name === "report") { ensure(id, from); return reportPartner(id); }
   if (name === "rules") return showRules(id);
@@ -2934,6 +3030,7 @@ export async function handleUpdate(update) {
       else if (data.startsWith("lang:")) { ensure(id, from); await setLanguage(id, data.slice(5), queryId); }
       else if (data.startsWith("conf:")) await onConfessCallback(id, data, queryId, from);
       else if (data.startsWith("wall:")) await onWallCallback(id, data, update.callback_query);
+      else if (data.startsWith("kdp:")) { ensure(id, from); await onKdpCallback(id, data, queryId, update.callback_query.message?.message_id); }
       else if (data.startsWith("santa:")) { ensure(id, from); await onSantaCallback(id, data, queryId); }
       else if (data === "streak:go") { await tg("answerCallbackQuery", { callback_query_id: queryId, text: tr(id, "🔥 Серію продовжено!") }); await showLobby(id); }
       else if (data.startsWith("code:")) {
@@ -3033,7 +3130,7 @@ export async function handleUpdate(update) {
 const COMMANDS = [
   ["start", "Почати"], ["game", "Гра в бутилочку"], ["search", "Знайти співрозмовника"], ["next", "Наступний співрозмовник"],
   ["stop", "Завершити діалог"], ["profile", "Мій профіль"], ["form", "Заповнити анкету"], ["photo", "Завантажити фото"],
-  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["test", "Тест сумісності"], ["me", "Що про мене думають"], ["tod", "Правда чи дія"], ["predict", "Передбачення на 2027"], ["santa", "Таємний Санта"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
+  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["test", "Тест сумісності"], ["me", "Що про мене думають"], ["tod", "Правда чи дія"], ["predict", "Передбачення на 2027"], ["santa", "Таємний Санта"], ["kiss", "Поцілую · Побачення · Пропущу"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
   ["settings", "Налаштування"], ["language", "Змінити мову"], ["myid", "Мій Telegram ID"], ["stopnews", "Відписатись від новин"], ["startnews", "Знову отримувати новини"],
 ];
 export const commandList = (lang) => COMMANDS.map(([command, description]) => ({ command, description: L(lang, description) }));
