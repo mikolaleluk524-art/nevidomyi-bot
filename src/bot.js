@@ -977,7 +977,7 @@ const storyKb = { text: "📲 Викласти в сторіз", web_app: { url:
 export function storyInfo(id) {
   const me = one("select invite_code, adult, banned, lang, language_code from users where id = ?", String(id));
   if (!me || !me.adult || me.banned) return null;
-  return { code: me.invite_code, link: confessLink(me.invite_code), tableLink: `https://t.me/${BOT_USERNAME}?start=t_${me.invite_code}`, matchLink: quizLink("m", me.invite_code), opinionLink: quizLink("o", me.invite_code), predictLink: quizLink("p", me.invite_code), lang: LANGS.includes(me.lang) ? me.lang : guessLang(me.language_code) };
+  return { year: yearStats(id), code: me.invite_code, link: confessLink(me.invite_code), tableLink: `https://t.me/${BOT_USERNAME}?start=t_${me.invite_code}`, matchLink: quizLink("m", me.invite_code), opinionLink: quizLink("o", me.invite_code), predictLink: quizLink("p", me.invite_code), lang: LANGS.includes(me.lang) ? me.lang : guessLang(me.language_code) };
 }
 const nameFor = (row) => (String(row?.first_name || "").trim().slice(0, 32) || "Ця людина");
 const cancelKb = { inline_keyboard: [[{ text: "✖️ Скасувати", callback_data: "conf:cancel" }]] };
@@ -1876,6 +1876,90 @@ async function onLike(id, yes, tok, queryId) {
   } catch (err) { if (!isGone(err)) console.error("[bot] mutual", err.message); }
 }
 
+// 🎆 Новорічна ніч: 31.12 о 21:50 — одне запрошення; 22:00–02:00 подвійні серця + 🌹 кожному; 00:00 — «Перший поцілунок 2027».
+const NY_EVE = "2026-12-31";
+const NY_DAY = "2027-01-01";
+let nyBusy = false;
+async function newYearTick(startEvent) {
+  const { day, hm } = kyivNow();
+  if (day === NY_EVE && hm >= "22:00" && run("insert into party_log (day) values (?) on conflict do nothing", "ny:start").changes) {
+    try { startEvent?.("double_hearts", 4); startEvent?.("free_rose"); } catch (err) { console.error("[bot] ny start", err.message); }
+    console.info("[bot] новорічна ніч: старт");
+  }
+  if (day === NY_DAY && hm < "00:30" && run("insert into party_log (day) values (?) on conflict do nothing", "ny:kiss").changes) {
+    try { startEvent?.("ny_kiss"); } catch (err) { console.error("[bot] ny kiss", err.message); }
+    console.info("[bot] новорічна ніч: перший поцілунок 2027");
+  }
+  if (day !== NY_EVE || hm < "21:50" || hm >= "22:30" || nyBusy) return;
+  if (!run("insert into party_log (day) values (?) on conflict do nothing", "ny:invite").changes) return;
+  nyBusy = true;
+  try {
+    const rows = q("select id from users where adult = 1 and banned = 0 and status <> 'chat' and last_seen > ? and id not in (select id from optout) and id not in (select id from party_off)", nowSec() - 30 * 86400);
+    let sent = 0;
+    for (const row of rows) {
+      try { if (await autoSend(row.id, "party", "🎆 Новорічна ніч у «Невідомому»!\n\nЗ 22:00 до 02:00 у 🍾 бутилочці подвійні серця ❤️×2 і 🌹 троянда кожному.\nО 23:00 🎅 Таємний Санта розкриває імена, а рівно опівночі — 💋 «Перший поцілунок 2027» за кожним столом!\n\nЗустрінь Новий рік не сам(а) 🥂", { inline_keyboard: [[{ text: "🍾 До столу", web_app: { url: GAME_URL } }], [{ text: BTN.kdp, callback_data: "kdp:go" }]] })) sent++; }
+      catch (err) { if (!isGone(err)) console.error("[bot] ny invite", err.message); }
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    console.info(`[bot] новорічна ніч: запрошено ${sent}`);
+  } finally { nyBusy = false; }
+}
+
+// 🎁 «Твій 2026 у Невідомому»: 30.12 о 18:00 — кожному, хто заходив за місяць; /year — будь-коли до 7 січня.
+const RECAP_DAY = "2026-12-30";
+const RECAP_END = "2027-01-08";
+let recapBusy = false;
+export function yearStats(id) {
+  const u = one("select created_at from users where id = ?", String(id));
+  if (!u) return null;
+  const n = (sql, ...p) => { try { return one(sql, ...p)?.n ?? 0; } catch { return 0; } }; // gifts створює гра — таблиці може ще не бути
+  return {
+    days: Math.max(1, Math.floor((nowSec() - (u.created_at ?? nowSec())) / 86400) + 1),
+    active: n("select count(distinct day) as n from usage where user_id = ?", String(id)),
+    best: n("select best as n from visits where user_id = ?", String(id)),
+    gifts: n("select count(*) as n from gifts where to_id = ?", String(id)),
+    likes: n("select count(*) as n from likes where to_id = ?", String(id)),
+    confess: n("select count(*) as n from confessions where to_id = ?", String(id)),
+    points: n("select coalesce(sum(points), 0) as n from season_points where user_id = ?", String(id)),
+  };
+}
+async function sendYearRecap(id, manual = false) {
+  const me = one("select adult, banned, invite_code from users where id = ?", id);
+  if (!me?.adult || me.banned) return manual ? showLobby(id) : false;
+  if (manual && (kyivDay() < RECAP_DAY || kyivDay() >= RECAP_END)) return send(id, "🎁 Підсумок року відкриється 30 грудня 🎄");
+  const s = yearStats(id);
+  const lines = ["🎆 Твій 2026 у «Невідомому»", "", `📅 У клубі: ${s.days} дн.`];
+  if (s.active) lines.push(`🎮 Активних днів: ${s.active}`);
+  if (s.best >= 2) lines.push(`🔥 Найдовша серія: ${s.best} дн.`);
+  if (s.gifts) lines.push(`🌹 Подарунків отримано: ${s.gifts}`);
+  if (s.likes) lines.push(`💘 Симпатій: ${s.likes}`);
+  if (s.confess) lines.push(`💌 Анонімних зізнань: ${s.confess}`);
+  if (s.points) lines.push(`🏆 Очок за рік: ${s.points}`);
+  lines.push("", "Дякуємо, що був(ла) з нами! З Новим роком 🥂");
+  const link = `https://t.me/${BOT_USERNAME}?start=t_${me.invite_code ?? ""}`;
+  const kb = { inline_keyboard: [
+    [{ text: "📲 Викласти в сторіз", web_app: { url: `${STORY_URL}?kind=year` } }],
+    [{ text: "📨 Поділитися", url: shareUrl(link, L(langOf(id), "🎆 Мій 2026 у «Невідомому» — анонімний клуб у Telegram. Приєднуйся 🥂")) }],
+  ] };
+  if (manual) return send(id, lines.join("\n"), kb);
+  return autoSend(id, "news", lines.join("\n"), kb);
+}
+async function yearRecapTick() {
+  const { day, hm } = kyivNow();
+  if (day !== RECAP_DAY || hm < "18:00" || hm >= "21:00" || recapBusy) return;
+  if (!run("insert into party_log (day) values (?) on conflict do nothing", "recap-2026").changes) return;
+  recapBusy = true;
+  try {
+    const rows = q("select id from users where adult = 1 and banned = 0 and last_seen > ? and id not in (select id from optout)", nowSec() - 30 * 86400);
+    let sent = 0;
+    for (const row of rows) {
+      try { if (await sendYearRecap(row.id)) sent++; } catch (err) { if (!isGone(err)) console.error("[bot] recap", err.message); }
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    console.info(`[bot] підсумок року: надіслано ${sent}`);
+  } finally { recapBusy = false; }
+}
+
 // 💌 Новорічна листівка: пишеш побажання — отримуєш посилання; прочитати можна лише в боті. До 7 січня.
 const CARD_END = "2027-01-08";
 const CARD_MAX = 500;
@@ -2405,6 +2489,8 @@ export async function partyTick(startEvent) {
   await contestTick();
   await santaTick();
   await flirtPingTick();
+  await newYearTick(startEvent);
+  await yearRecapTick();
   if (hm < PARTY_INVITE || hm >= PARTY_START || partyBusy) return;
   // Запрошення — лише в Ср, Пт, Сб: щоденні сповіщення найчастіше закінчувались блокуванням. Вечірки — щодня.
   if (!PARTY_INVITE_DAYS.includes(kyivWeekday())) return;
@@ -2998,6 +3084,7 @@ async function onCommand(chatId, id, name, args, from) {
   if (name === "opinion" || name === "me") { ensure(id, from); return showOpinions(id); }
   if (name === "predict" || name === "2027") { ensure(id, from); return showPredict(id); }
   if (name === "santa") { ensure(id, from); return showSanta(id); }
+  if (name === "year" || name === "2026") { ensure(id, from); return sendYearRecap(id, true); }
   if (name === "card") { ensure(id, from); return askCard(id); }
   if (name === "kdp" || name === "kiss") { ensure(id, from); return kdpRound(id); }
   if (name === "tod") { ensure(id, from); return truthOrDare(id); }
@@ -3274,7 +3361,7 @@ export async function handleUpdate(update) {
 const COMMANDS = [
   ["start", "Почати"], ["game", "Гра в бутилочку"], ["search", "Знайти співрозмовника"], ["next", "Наступний співрозмовник"],
   ["stop", "Завершити діалог"], ["profile", "Мій профіль"], ["form", "Заповнити анкету"], ["photo", "Завантажити фото"],
-  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["test", "Тест сумісності"], ["me", "Що про мене думають"], ["tod", "Правда чи дія"], ["predict", "Передбачення на 2027"], ["santa", "Таємний Санта"], ["kiss", "Поцілую · Побачення · Пропущу"], ["card", "Новорічна листівка"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
+  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["test", "Тест сумісності"], ["me", "Що про мене думають"], ["tod", "Правда чи дія"], ["predict", "Передбачення на 2027"], ["santa", "Таємний Санта"], ["kiss", "Поцілую · Побачення · Пропущу"], ["card", "Новорічна листівка"], ["year", "Мій 2026"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
   ["settings", "Налаштування"], ["language", "Змінити мову"], ["myid", "Мій Telegram ID"], ["stopnews", "Відписатись від новин"], ["startnews", "Знову отримувати новини"],
 ];
 export const commandList = (lang) => COMMANDS.map(([command, description]) => ({ command, description: L(lang, description) }));
