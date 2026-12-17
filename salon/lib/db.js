@@ -308,6 +308,13 @@ if (!one("SELECT 1 FROM settings WHERE key = '_gverify_v2'")) {
   run("INSERT INTO settings(key, value) VALUES('_gverify_v2', '1')");
 }
 
+// Заявки «зробіть нам такий сайт» (сторінка /sait)
+db.exec(`CREATE TABLE IF NOT EXISTS leads (
+  id INTEGER PRIMARY KEY,
+  name TEXT, phone TEXT, business TEXT, text TEXT,
+  created_at INTEGER, sent INTEGER DEFAULT 0
+)`);
+
 // Одноразово: прибираємо всі бонуси й знижки (кешбек, оплата бонусами, знижка на день народження)
 if (!one("SELECT 1 FROM settings WHERE key = '_no_discounts_v1'")) {
   for (const k of ["cashbackPercent", "maxBonusPercent", "birthdayDiscount", "refBonus", "refDiscount"])

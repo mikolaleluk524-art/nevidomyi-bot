@@ -205,6 +205,7 @@ async function home() {
         ${s.viber ? `<a class="btn sm ghost" href="viber://chat?number=${esc(s.viber.replace(/[^\d+]/g, ""))}">Viber</a>` : ""}
       </div>
     </section>
+    <p class="small muted" style="text-align:center;margin:18px 0 8px"><a href="/sait" style="color:inherit">💻 Хочете такий застосунок для свого бізнесу? →</a></p>
   `;
   renderInstall($("#install"));
 }

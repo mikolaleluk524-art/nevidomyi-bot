@@ -21,7 +21,7 @@ import { lastSms, realPhone, sendSms, smsBalance, smsLog, smsOn, smsText, smsTic
 import { handleViber, setViberWebhook, verifySignature, viberInfo, viberLink, viberOn } from "./lib/viber.js";
 import { CLIENT_RATINGS, QUESTIONS, feedbackByToken, feedbackFor, feedbackList, feedbackToken, saveFeedback, summary } from "./lib/feedback.js";
 import { readTemplate, renderIndex, robots, sitemap } from "./lib/seo.js";
-import { botInfo, linkCode, ownerChats, removeChat, startTelegram, telegramOn } from "./lib/telegram.js";
+import { botInfo, linkCode, ownerChats, removeChat, sendLeads, startTelegram, telegramOn } from "./lib/telegram.js";
 import { addDays, hm, humanDate, isDate, kyivNow, kyivToUtc, toMin } from "./lib/time.js";
 import { notifyOwner, pushClient, saveSubscription, VAPID_PUBLIC } from "./lib/notify.js";
 import { activateGift, createGift, GIFT_PENDING_MINUTES, giftByCode, giftLog, publicGift, redeemGift } from "./lib/gifts.js";
@@ -298,6 +298,18 @@ async function api(req, res, url) {
 
   // --- публічне ---
   if (m === "GET" && p === "/api/public") return send(res, 200, publicInfo());
+  if (m === "POST" && p === "/api/lead") {
+    rateLimit(req, "lead", 5, 3600_000);
+    const body = await json(req);
+    const cut = (v, n) => String(v || "").trim().slice(0, n);
+    const name = cut(body.name, 80), phone = cut(body.phone, 40);
+    if (!name || phone.replace(/\D/g, "").length < 9) throw new HttpError(400, "Вкажіть імʼя і телефон");
+    run("INSERT INTO leads(name, phone, business, text, created_at) VALUES(?, ?, ?, ?, ?)", name, phone, cut(body.business, 120), cut(body.text, 1500), Date.now());
+    console.log(`[lead] ${name} ${phone} | ${cut(body.business, 120)} | ${cut(body.text, 300).replace(/\s+/g, " ")}`);
+    sendLeads().catch((e) => console.error("[lead tg]", e.message));
+    return send(res, 200, { ok: true });
+  }
+
 
   if (m === "GET" && p === "/api/availability") {
     return send(res, 200, { days: availability(Number(q.service), Number(q.master) || null, Number(q.days) || 30, q.addons, isDate(q.from) ? q.from : null) });
@@ -991,6 +1003,7 @@ function serveStatic(req, res, url) {
   if (p === "/sitemap.xml") return send(res, 200, sitemap(baseUrl(req)), { "content-type": "application/xml; charset=utf-8", "cache-control": "public, max-age=3600" });
   if (p === "/admin" || p === "/admin/") p = "/admin.html";
   if (p === "/poster" || p === "/poster/") p = "/poster.html";
+  if (p === "/sait" || p === "/sait/") p = "/sait.html";
   const f = normalize(join(PUBLIC, p));
   if (p === "/" || p === "/index.html" || !f.startsWith(PUBLIC) || !existsSync(f) || !statSync(f).isFile()) {
     // Головна (і невідомі шляхи) — з текстом і даними для Google
@@ -1163,6 +1176,13 @@ function serveFile(res, f) {
 // ---------- фонові задачі: нагадування, згорання броней ----------
 async function tick() {
   const now = Date.now();
+  // Нові ціни з 1 січня 2027: +50 грн на основні послуги (френч і ремонт — доповнення — без змін)
+  if (kyivNow().date >= "2027-01-01" && !one("SELECT 1 FROM settings WHERE key = '_prices_2027'")) {
+    run("UPDATE services SET price = price + 50 WHERE addon = 0");
+    run("INSERT INTO settings(key, value) VALUES('_prices_2027', '1')");
+    console.log("[prices] з 1 січня 2027 ціни на основні послуги +50 грн");
+    notifyOwner({ title: "💅 Нові ціни з 1 січня", body: "Ціни на основні послуги на сайті піднято на 50 грн. Френч і ремонт нігтя — без змін." }).catch(() => {});
+  }
   await smsTick().catch((e) => console.error("[sms tick]", e.message));
   // Неоплачені броні звільняють час через PENDING_MINUTES хв.
   // pay_until > 0 — передоплату попросила майстер, у клієнтки є кілька годин; інакше — 20 хв.

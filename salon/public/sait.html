@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="uk">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Застосунок для вашого бізнесу — онлайн-запис, кабінет, нагадування</title>
+  <meta name="description" content="Зробимо застосунок для салону, майстра чи сервісу: онлайн-запис 24/7, кабінет власника, SMS-нагадування, Telegram-журнал, Google. Встановлюється з QR-коду, без App Store." />
+  <meta property="og:title" content="Застосунок для вашого бізнесу — як у салону «Магія краси»" />
+  <meta property="og:description" content="Онлайн-запис 24/7, кабінет власника, нагадування клієнтам. Встановлюється з QR-коду." />
+  <meta property="og:image" content="/sait/s1.jpg" />
+  <meta name="theme-color" content="#0e0c0a" />
+  <link rel="icon" href="/icon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,600&family=Manrope:wght@400;600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root { --bg: #0e0c0a; --card: #17140f; --line: #3a3022; --ink: #f3ebdd; --muted: #b3a690; --gold: #e0c08a; --gold2: #b8925a; }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; overflow-x: hidden; }
+    body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.55 Manrope, system-ui, sans-serif; overflow-x: hidden; }
+    a { color: inherit; }
+    .wrap { max-width: 1040px; margin: 0 auto; padding: 0 18px; }
+    .gold { background: linear-gradient(100deg, #f6e2b3, var(--gold) 40%, var(--gold2) 75%, #f0d9a4); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    h1, h2 { font-family: "Cormorant Garamond", serif; font-weight: 700; line-height: 1.05; margin: 0; }
+    h1 { font-size: clamp(40px, 7.5vw, 74px); }
+    h2 { font-size: clamp(32px, 5vw, 48px); margin-bottom: 18px; }
+    .tag { letter-spacing: .22em; text-transform: uppercase; font-size: 12px; font-weight: 800; color: var(--gold2); }
+    .btn { display: inline-block; padding: 15px 24px; border-radius: 14px; font-weight: 800; text-decoration: none; border: 0; cursor: pointer; font-size: 16px; font-family: inherit; }
+    .btn.main { background: linear-gradient(135deg, #f1d9a5, var(--gold2)); color: #1a1408; box-shadow: 0 10px 30px rgba(224,192,138,.25); }
+    .btn.ghost { border: 1px solid var(--line); color: var(--ink); }
+    section { padding: 64px 0; }
+
+    /* hero */
+    .hero { padding: 40px 0 40px; position: relative; overflow: hidden; }
+    .hero::before { content: ""; position: absolute; inset: -20% -10% auto auto; width: 620px; height: 620px; background: radial-gradient(circle, rgba(224,192,138,.18), transparent 65%); pointer-events: none; }
+    .hero-grid { display: grid; grid-template-columns: 1.1fr .9fr; gap: 36px; align-items: center; }
+    .hero p.lead { font-size: 19px; color: var(--muted); max-width: 520px; margin: 18px 0 26px; }
+    .hero .row { display: flex; gap: 12px; flex-wrap: wrap; }
+    .phones { position: relative; height: 560px; }
+    .phone { position: absolute; width: 230px; border-radius: 34px; padding: 8px; background: #050404; border: 1px solid #4a3d29; box-shadow: 0 30px 60px rgba(0,0,0,.6), 0 0 0 1px rgba(224,192,138,.12) inset; }
+    .phone img { display: block; width: 100%; border-radius: 27px; }
+    .phone.p1 { left: 0; top: 40px; transform: rotate(-6deg); }
+    .phone.p2 { right: 0; top: 0; transform: rotate(5deg); z-index: 2; }
+    .stars { display: flex; gap: 18px; margin-top: 26px; color: var(--muted); font-size: 14px; flex-wrap: wrap; }
+    .stars b { color: var(--gold); font-size: 22px; display: block; font-family: "Cormorant Garamond", serif; }
+
+    /* who */
+    .chips { display: flex; flex-wrap: wrap; gap: 10px; }
+    .chip { border: 1px solid var(--line); border-radius: 999px; padding: 9px 16px; background: var(--card); font-weight: 600; }
+
+    /* features */
+    .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 22px; }
+    .card .ic { font-size: 28px; }
+    .card h3 { margin: 10px 0 6px; font-size: 18px; }
+    .card p { margin: 0; color: var(--muted); font-size: 15px; }
+
+    /* example */
+    .example { display: grid; grid-template-columns: .8fr 1.2fr; gap: 30px; align-items: center; background: linear-gradient(135deg, #1b160f, #0f0d0a); border: 1px solid var(--line); border-radius: 28px; padding: 30px; }
+    .example .shots { display: flex; gap: 12px; }
+    .example .shots img { width: 50%; border-radius: 20px; border: 1px solid var(--line); }
+    .example ul { padding-left: 20px; color: var(--muted); }
+    .example li { margin: 6px 0; }
+
+    /* steps */
+    .steps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px; counter-reset: s; }
+    .step { counter-increment: s; }
+    .step::before { content: counter(s); display: grid; place-items: center; width: 44px; height: 44px; border-radius: 50%; background: linear-gradient(135deg, #f1d9a5, var(--gold2)); color: #1a1408; font-weight: 800; margin-bottom: 10px; }
+    .step p { color: var(--muted); margin: 4px 0 0; font-size: 15px; }
+
+    /* form */
+    .form { max-width: 620px; margin: 0 auto; background: var(--card); border: 1px solid var(--line); border-radius: 26px; padding: 28px; }
+    label { display: block; margin-bottom: 14px; }
+    label span { display: block; font-size: 14px; font-weight: 700; color: var(--muted); margin-bottom: 6px; }
+    input, textarea { width: 100%; padding: 14px; border-radius: 12px; border: 1px solid var(--line); background: #0b0907; color: var(--ink); font: inherit; }
+    input:focus, textarea:focus { outline: 2px solid var(--gold2); border-color: transparent; }
+    textarea { min-height: 110px; resize: vertical; }
+    .form .btn { width: 100%; }
+    .ok { text-align: center; padding: 20px 0; }
+    .err { color: #ff9b8a; margin: 0 0 12px; min-height: 1em; }
+    footer { padding: 30px 0 50px; color: var(--muted); font-size: 14px; text-align: center; border-top: 1px solid var(--line); }
+
+    @media (max-width: 820px) {
+      .hero-grid, .example { grid-template-columns: 1fr; }
+      .phones { height: 430px; max-width: 360px; margin: 10px auto 0; width: 100%; }
+      .phone { width: 180px; border-radius: 28px; }
+      .phone img { border-radius: 22px; }
+      .grid { grid-template-columns: 1fr 1fr; }
+      .steps { grid-template-columns: 1fr 1fr; }
+      section { padding: 46px 0; }
+    }
+    @media (max-width: 520px) {
+      .grid { grid-template-columns: 1fr; }
+      .phone { width: 160px; }
+      .phones { height: 360px; }
+      .example { padding: 20px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <div class="tag">Застосунок для вашого бізнесу</div>
+        <h1 style="margin-top:12px">Клієнти записуються <span class="gold">самі</span> — поки ви працюєте</h1>
+        <p class="lead">Зробимо застосунок для салону, майстра чи сервісу: онлайн-запис 24/7, кабінет власника, нагадування клієнтам. Встановлюється з QR-коду за 10 секунд — без App Store і Google Play.</p>
+        <div class="row">
+          <a class="btn main" href="#form">Хочу такий застосунок</a>
+          <a class="btn ghost" href="/">Подивитися приклад →</a>
+        </div>
+        <div class="stars">
+          <div><b>24/7</b>онлайн-запис</div>
+          <div><b>0 грн</b>App Store не потрібен</div>
+          <div><b>QR</b>на дверях і постерах</div>
+        </div>
+      </div>
+      <div class="phones">
+        <div class="phone p1"><img src="/sait/s2.jpg" alt="Вибір часу для запису" /></div>
+        <div class="phone p2"><img src="/sait/s1.jpg" alt="Головна сторінка застосунку салону" /></div>
+      </div>
+    </div>
+  </header>
+
+  <section>
+    <div class="wrap">
+      <h2>Для кого</h2>
+      <div class="chips">
+        <span class="chip">💅 Майстри манікюру</span><span class="chip">💇‍♀️ Перукарні</span><span class="chip">💈 Барбершопи</span>
+        <span class="chip">👁 Бровисти й лешмейкери</span><span class="chip">💆 Масажисти</span><span class="chip">✨ Косметологи</span>
+        <span class="chip">🦷 Стоматології</span><span class="chip">🐾 Грумінг</span><span class="chip">🚗 Автосервіси</span>
+        <span class="chip">📸 Фотографи</span><span class="chip">📚 Репетитори</span><span class="chip">🏋️ Тренери</span>
+      </div>
+    </div>
+  </section>
+
+  <section style="padding-top:0">
+    <div class="wrap">
+      <h2>Що всередині</h2>
+      <div class="grid">
+        <div class="card"><div class="ic">📅</div><h3>Онлайн-запис 24/7</h3><p>Клієнт бачить вільні вікна й записується сам, навіть уночі. Жодних «а ви завтра можете?» у директі.</p></div>
+        <div class="card"><div class="ic">🗂</div><h3>Кабінет власника</h3><p>Записи по днях, графік, вихідні, ціни, фото, клієнти з нотатками — усе з телефону.</p></div>
+        <div class="card"><div class="ic">✉️</div><h3>Нагадування клієнтам</h3><p>Напередодні візиту клієнт отримує SMS. Менше забутих записів і порожніх вікон.</p></div>
+        <div class="card"><div class="ic">📒</div><h3>Telegram-журнал</h3><p>Кожен новий запис — одразу вам у Telegram. Щоранку — розклад на день.</p></div>
+        <div class="card"><div class="ic">🖼</div><h3>Роботи, прайс, відгуки</h3><p>Портфоліо, сертифікати, ціни й відгуки клієнтів — в одному місці, красиво.</p></div>
+        <div class="card"><div class="ic">📍</div><h3>Карта й маршрут</h3><p>Перед візитом клієнт бачить, як дійти до вас: карта і фото входу.</p></div>
+        <div class="card"><div class="ic">🔎</div><h3>Видно в Google</h3><p>Налаштуємо, щоб вас знаходили за запитами на зразок «манікюр + ваше місто».</p></div>
+        <div class="card"><div class="ic">🔳</div><h3>QR-постери</h3><p>Готові постери з QR-кодом — на двері, у під'їзди, на зупинки.</p></div>
+        <div class="card"><div class="ic">🛡</div><h3>Записи не губляться</h3><p>Автоматичні копії бази щогодини і в Telegram. Ваші дані — тільки ваші.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section style="padding-top:0">
+    <div class="wrap example">
+      <div class="shots"><img src="/sait/s1.jpg" alt="Головна застосунку" loading="lazy" /><img src="/sait/s3.jpg" alt="Кабінет власниці" loading="lazy" /></div>
+      <div>
+        <div class="tag">Приклад</div>
+        <h2 style="margin-top:8px">Салон «<span class="gold">Магія краси</span>», Чернівці</h2>
+        <ul>
+          <li>Клієнтки записуються самі з QR-коду на дверях</li>
+          <li>Майстер бачить усі записи в кабінеті й у Telegram</li>
+          <li>Напередодні візиту клієнтці приходить SMS-нагадування</li>
+          <li>Роботи, прайс, сертифікати й відгуки — в одному застосунку</li>
+        </ul>
+        <a class="btn ghost" href="/">Відкрити застосунок →</a>
+      </div>
+    </div>
+  </section>
+
+  <section style="padding-top:0">
+    <div class="wrap">
+      <h2>Як працюємо</h2>
+      <div class="steps">
+        <div class="step"><b>Заявка</b><p>Залишаєте контакти — ми зв'язуємося.</p></div>
+        <div class="step"><b>Обговорюємо</b><p>Ваші послуги, ціни, графік, стиль.</p></div>
+        <div class="step"><b>Запуск</b><p>Застосунок, QR-постери, Google — під ключ.</p></div>
+        <div class="step"><b>Підтримка</b><p>Допомагаємо, доробляємо, відповідаємо.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="form" style="padding-top:0">
+    <div class="wrap">
+      <h2 style="text-align:center">Хочете <span class="gold">такий самий</span>?</h2>
+      <p style="text-align:center;color:var(--muted);margin:-6px 0 22px">Залиште контакти — передзвонимо й порахуємо вартість. Або зробимо щось інше під ваш бізнес.</p>
+      <form class="form" id="f">
+        <label><span>Ваше ім'я</span><input name="name" required maxlength="80" autocomplete="name" /></label>
+        <label><span>Телефон</span><input name="phone" type="tel" required maxlength="40" autocomplete="tel" placeholder="+380" /></label>
+        <label><span>Ваш бізнес</span><input name="business" maxlength="120" placeholder="Напр.: барбершоп, Чернівці" /></label>
+        <label><span>Що потрібно (необов'язково)</span><textarea name="text" maxlength="1500" placeholder="Онлайн-запис, магазин, сайт-візитка…"></textarea></label>
+        <p class="err" id="err"></p>
+        <button class="btn main" type="submit">Надіслати заявку</button>
+      </form>
+    </div>
+  </section>
+
+  <footer>Приклад роботи — застосунок салону «Магія краси», Чернівці · <a href="/">відкрити</a></footer>
+
+  <script>
+    const f = document.getElementById("f");
+    f.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const err = document.getElementById("err");
+      const btn = f.querySelector("button");
+      err.textContent = "";
+      btn.disabled = true;
+      btn.textContent = "Надсилаю…";
+      try {
+        const r = await fetch("/api/lead", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(Object.fromEntries(new FormData(f))) });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok) throw new Error(d.error || "Не вдалося надіслати. Спробуйте ще раз.");
+        f.innerHTML = '<div class="ok"><div style="font-size:44px">✨</div><h2 style="margin:8px 0">Дякуємо!</h2><p style="color:var(--muted)">Заявку отримано. Зв\'яжемося з вами найближчим часом.</p></div>';
+      } catch (x) {
+        err.textContent = x.message;
+        btn.disabled = false;
+        btn.textContent = "Надіслати заявку";
+      }
+    });
+  </script>
+</body>
+</html>

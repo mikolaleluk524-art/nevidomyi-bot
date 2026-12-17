@@ -2,7 +2,7 @@
 // Потрібна лише змінна TG_BOT_TOKEN. Власниця підключає свій Telegram кнопкою в кабінеті
 // (одноразове посилання t.me/<бот>?start=<код>) — chat_id вводити не треба.
 import { randomBytes } from "node:crypto";
-import { all, getSecret, one, setSecret } from "./db.js";
+import { all, getSecret, one, run, setSecret } from "./db.js";
 import { addDays, hm, humanDate, kyivNow } from "./time.js";
 
 const token = () => process.env.TG_BOT_TOKEN?.trim();
@@ -138,6 +138,13 @@ async function handle(update) {
 
   if (text.startsWith("/start")) {
     const code = text.split(" ")[1];
+    // Окремий чат для заявок на сайти (не зошит салону)
+    const studio = process.env.TG_STUDIO_CODE?.trim();
+    if (studio && code === `studio_${studio}`) {
+      setSecret("tg_studio_chat", String(chat));
+      await tg("sendMessage", { chat_id: chat, parse_mode: "HTML", text: "💻 <b>Заявки на сайти підключено!</b>\n\nСюди приходитимуть заявки зі сторінки «Зробимо такий застосунок для вашого бізнесу». Записи салону сюди не надходять.", reply_markup: { remove_keyboard: true } });
+      return sendLeads();
+    }
     // Код із кабінету або постійний код зі змінної TG_LINK_CODE (пряме посилання для власниці).
     // Працює, лише поки ніхто не підключений — потім зошит закріплено за одним Telegram.
     const validCode = code && (code === getSecret("tg_link_code") || code === process.env.TG_LINK_CODE?.trim());
@@ -171,6 +178,21 @@ async function handle(update) {
   console.log(`[tg inbox] ${new Date().toISOString()} ${text.replace(/\s+/g, " ").slice(0, 1000)}`);
   setSecret("tg_inbox", JSON.stringify([...JSON.parse(getSecret("tg_inbox") || "[]"), { at: Date.now(), text: text.slice(0, 2000) }].slice(-50)));
   return sendTo(chat, "Дякую! Відповідь отримано 💛 Внесу зміни найближчим часом.\n\n<i>Підказка: напишіть дату, напр. <code>28.11</code>, — покажу сторінку на цей день.</i>");
+}
+
+// ---------- заявки на сайти ----------
+export async function sendLeads() {
+  const chat = getSecret("tg_studio_chat");
+  if (!telegramOn() || !chat) return;
+  for (const l of all("SELECT * FROM leads WHERE sent = 0 ORDER BY id")) {
+    const d = new Date(l.created_at).toLocaleString("uk-UA", { timeZone: "Europe/Kyiv", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    await tg("sendMessage", {
+      chat_id: chat,
+      parse_mode: "HTML",
+      text: `💻 <b>Нова заявка на сайт · #${l.id}</b>\n<i>${d}</i>\n\n👤 ${esc(l.name)}\n📞 ${esc(l.phone)}${l.business ? `\n🏷 ${esc(l.business)}` : ""}${l.text ? `\n💬 ${esc(l.text)}` : ""}`,
+    });
+    run("UPDATE leads SET sent = 1 WHERE id = ?", l.id);
+  }
 }
 
 // ---------- журнал: кожен запис і кожна зміна — одразу в Telegram ----------
