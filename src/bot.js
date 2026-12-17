@@ -59,6 +59,7 @@ const BTN = {
   flirt: "💋 Флірт з ШІ",
   santa: "🎅 Таємний Санта",
   kdp: "💋 Поцілую · Побачення · Пропущу",
+  card: "💌 Новорічна листівка",
   match: "💘 Тест сумісності",
   opinion: "🔥 Що про мене думають",
   tod: "🎲 Правда чи дія",
@@ -90,6 +91,7 @@ const ACTIONS = {
   [BTN.flirt]: "flirt",
   [BTN.santa]: "santa",
   [BTN.kdp]: "kdp",
+  [BTN.card]: "card",
   [BTN.match]: "match",
   [BTN.opinion]: "opinion",
   [BTN.tod]: "tod",
@@ -260,6 +262,8 @@ function openDatabase() {
   next.exec("create table if not exists mute (user_id text not null, kind text not null, primary key (user_id, kind))");
   if (!next.prepare("pragma table_info(users)").all().some((c) => c.name === "last_auto_kind")) next.exec("alter table users add column last_auto_kind text; alter table users add column last_auto_at integer");
   // 💋 З ким людина фліртувала востаннє і коли ШІ писала їй першою.
+  next.exec("create table if not exists cards (id text primary key, from_id text not null, text text not null, created_at integer not null, opens integer not null default 0, reported integer not null default 0)");
+  next.exec("create table if not exists card_opens (card_id text not null, user_id text not null, at integer not null, replies integer not null default 0, primary key (card_id, user_id))");
   next.exec("create table if not exists kdp_plays (user_id text not null, day text not null, n integer not null default 0, primary key (user_id, day))");
   next.exec("create table if not exists flirt_last (user_id text primary key, persona text not null, day text not null, pinged_at integer)");
   next.exec("create table if not exists blocks (user_id text primary key, at integer not null, last_kind text, last_auto_at integer, joined_at integer, last_seen integer)");
@@ -337,7 +341,7 @@ function spam(id) {
 const kb = (rows) => ({ keyboard: rows.map((r) => r.map((text) => ({ text }))), resize_keyboard: true, is_persistent: true });
 // «Гра» — звичайна кнопка, а не web_app: Mini App з кнопки клавіатури не отримує initData.
 // Бот відповідає інлайн-кнопкою, яка працює.
-const lobbyKb = () => kb([[BTN.game], [BTN.kdp], [BTN.santa, BTN.flirt], [BTN.predict, BTN.spin], [BTN.search], [BTN.confess, BTN.match], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
+const lobbyKb = () => kb([[BTN.game], [BTN.kdp], ...(kyivDay() < CARD_END ? [[BTN.card]] : []), [BTN.santa, BTN.flirt], [BTN.predict, BTN.spin], [BTN.search], [BTN.confess, BTN.match], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
 const chatKb = () => kb([[BTN.next, BTN.stop], [BTN.gift, BTN.reveal], [BTN.report]]);
 const searchKb = () => kb([[BTN.cancel], [BTN.game]]);
 function menuFor(id) {
@@ -556,6 +560,7 @@ async function onboardAge(id, text) {
   if (confessTo) return askConfess(id, confessTo);
   // Прийшов за тестом чи «думкою» друга — одразу питання.
   const quizRow = one("select quiz_with, quiz_kind from users where id = ? and quiz_at > ?", id, nowSec() - 3600);
+  if (quizRow?.quiz_with && quizRow.quiz_kind === "n") return showCard(id, quizRow.quiz_with);
   if (quizRow?.quiz_with && quizRow.quiz_kind === "k") return kdpRound(id, null, quizRow.quiz_with);
   if (quizRow?.quiz_with && quizRow.quiz_kind === "s") return showSanta(id, one("select id, first_name from users where id = ?", quizRow.quiz_with));
   if (quizRow?.quiz_with && quizRow.quiz_kind === "p") return showPredict(id, one("select first_name from users where id = ?", quizRow.quiz_with));
@@ -1871,6 +1876,95 @@ async function onLike(id, yes, tok, queryId) {
   } catch (err) { if (!isGone(err)) console.error("[bot] mutual", err.message); }
 }
 
+// 💌 Новорічна листівка: пишеш побажання — отримуєш посилання; прочитати можна лише в боті. До 7 січня.
+const CARD_END = "2027-01-08";
+const CARD_MAX = 500;
+const CARD_PER_DAY = 10;
+const cardLink = (cid) => `https://t.me/${BOT_USERNAME}?start=n_${cid}`;
+async function askCard(id) {
+  const me = one("select adult, banned, status from users where id = ?", id);
+  if (me?.banned) return send(id, "Доступ до бота обмежено.");
+  if (!me?.adult) return showAge(id);
+  if (kyivDay() >= CARD_END) return showLobby(id, "🎄 Новорічні листівки вже закінчились. До наступного свята! 🎄");
+  if (me.status === "chat") return send(id, "Спочатку заверши поточний діалог.");
+  run("update users set pending = 'card' where id = ?", id);
+  await send(id, "🎄 Новорічна листівка\n\nНапиши побажання — тепле, грайливе чи романтичне. Отримувач не дізнається, що це ти 🤫\nПотім я дам посилання — надішли його кому захочеш.", cancelKb);
+}
+async function saveCard(id, text) {
+  run("update users set pending = null where id = ?", id);
+  const body = String(text).trim().slice(0, CARD_MAX);
+  if (!body) return askCard(id);
+  const today = one("select count(*) as n from cards where from_id = ? and created_at > ?", id, nowSec() - 86400)?.n ?? 0;
+  if (today >= CARD_PER_DAY) return showLobby(id, "На сьогодні досить листівок. Повертайся завтра 🎄");
+  const cid = code(10);
+  run("insert into cards (id, from_id, text, created_at) values (?, ?, ?, ?)", cid, id, body, nowSec());
+  const share = shareUrl(cardLink(cid), L(langOf(id), "💌 Тобі анонімна новорічна листівка! Відкрий і дізнайся, що там 🎄"));
+  await send(id, "✅ Листівка готова!\n\nНатисни «Надіслати» й обери, кому. Відкрити її можна лише в боті 🎄\nКоли її відкриють — я скажу 😉", { inline_keyboard: [
+    [{ text: "📨 Надіслати листівку", url: share }],
+    [{ text: "✍️ Ще одна листівка", callback_data: "card:new" }],
+  ] });
+}
+export async function showCard(id, cid) {
+  run("update users set quiz_with = null where id = ? and quiz_kind = 'n'", id);
+  const card = one("select * from cards where id = ?", cid);
+  if (!card || card.reported) return showLobby(id, "💌 Цієї листівки вже немає.");
+  if (card.from_id === id) {
+    return send(id, "💌 Це твоя листівка — так її побачить отримувач:\n\n🎄✨🎄✨🎄\n" + card.text + "\n🎄✨🎄✨🎄", { inline_keyboard: [[{ text: "📨 Надіслати листівку", url: shareUrl(cardLink(cid), L(langOf(id), "💌 Тобі анонімна новорічна листівка! Відкрий і дізнайся, що там 🎄")) }]] });
+  }
+  const first = run("insert into card_opens (card_id, user_id, at) values (?, ?, ?) on conflict do nothing", cid, id, nowSec()).changes;
+  await send(id, "💌 Тобі анонімна новорічна листівка!\n\n🎄✨🎄✨🎄\n" + card.text + "\n🎄✨🎄✨🎄\n\nВід кого — секрет 🤫", { inline_keyboard: [
+    [{ text: "↩️ Відповісти анонімно", callback_data: `card:r:${cid}` }],
+    [{ text: "🎄 Надіслати свою листівку", callback_data: "card:new" }],
+    [{ text: "🚫 Поскаржитись", callback_data: `card:x:${cid}` }],
+  ] });
+  if (first) {
+    const n = run("update cards set opens = opens + 1 where id = ?", cid) && one("select opens from cards where id = ?", cid)?.opens;
+    if (n <= 5) {
+      try { await send(card.from_id, `🎄 Твою листівку відкрили! 👀${n > 1 ? `\nУже відкрили: ${n}` : ""}`, { inline_keyboard: [[{ text: "✍️ Ще одна листівка", callback_data: "card:new" }]] }); }
+      catch (err) { if (!isGone(err)) console.error("[bot] card open", err.message); }
+    }
+  }
+}
+async function replyCard(id, cid, text) {
+  run("update users set pending = null where id = ?", id);
+  const card = one("select * from cards where id = ?", cid);
+  const open = one("select replies from card_opens where card_id = ? and user_id = ?", cid, id);
+  if (!card || card.reported || !open) return showLobby(id, "💌 Цієї листівки вже немає.");
+  if (open.replies >= 3) return showLobby(id, "На цю листівку ти вже відповів(ла) 3 рази 🙂");
+  if (one("select 1 as x from reports where reporter_id = ? and target_id = ?", card.from_id, id)) return showLobby(id, "Ця людина не приймає від тебе повідомлень.");
+  const body = String(text).trim().slice(0, CARD_MAX);
+  if (!body) return showLobby(id);
+  try {
+    await send(card.from_id, `💌 Відповідь на твою новорічну листівку:\n\n${body}`, { inline_keyboard: [[{ text: "✍️ Ще одна листівка", callback_data: "card:new" }]] });
+  } catch (err) {
+    if (isGone(err)) return showLobby(id, "Не вдалося доставити: ця людина вимкнула бота.");
+    throw err;
+  }
+  run("update card_opens set replies = replies + 1 where card_id = ? and user_id = ?", cid, id);
+  await send(id, "✅ Відповідь надіслано анонімно 🎄", { inline_keyboard: [[{ text: "🎄 Надіслати свою листівку", callback_data: "card:new" }]] });
+}
+async function onCardCallback(id, data, queryId) {
+  await tg("answerCallbackQuery", { callback_query_id: queryId });
+  const me = one("select adult, banned, status from users where id = ?", id);
+  if (me?.banned) return send(id, "Доступ до бота обмежено.");
+  if (!me?.adult) return showAge(id);
+  const [, action, raw] = data.split(":");
+  const cid = String(raw || "").replace(/[^a-f0-9]/g, "").slice(0, 12);
+  if (action === "new") return askCard(id);
+  const card = one("select from_id from cards where id = ?", cid);
+  if (!card || !one("select 1 as x from card_opens where card_id = ? and user_id = ?", cid, id)) return;
+  if (action === "r") {
+    if (me.status === "chat") return send(id, "Спочатку заверши поточний діалог.");
+    run("update users set pending = ? where id = ?", `cardre:${cid}`, id);
+    return send(id, "Напиши відповідь — вона піде анонімно.", cancelKb);
+  }
+  if (action === "x") {
+    run("update cards set reported = 1 where id = ?", cid);
+    run("insert into reports (reporter_id, target_id, created_at) values (?, ?, ?)", id, card.from_id, nowSec());
+    return send(id, "Скаргу прийнято. Ця людина більше не зможе тобі писати.");
+  }
+}
+
 // 💋 «Поцілую · Побачення · Пропущу»: 3 анкети з клубу, кожному — одна роль. 💋 і ☕ = симпатія (likes);
 // якщо людина теж обрала тебе (або поставила ❤️) — взаємна симпатія і чат. Безкоштовно, 10 раундів на день.
 const KDP_DAILY = 10;
@@ -2761,6 +2855,23 @@ async function onCommand(chatId, id, name, args, from) {
         return askConfess(id, owner.id);
       }
     }
+    // 💌 ?start=n_<код листівки> — анонімна новорічна листівка.
+    if (startCode.startsWith("n_")) {
+      const cid = startCode.slice(2).replace(/[^a-f0-9]/g, "").slice(0, 12);
+      const card = one("select from_id from cards where id = ?", cid);
+      if (card) {
+        if (me.status === "new" && card.from_id !== id) run("update users set invited_by = ? where id = ? and invited_by is null and invite_rewarded = 0", card.from_id, id);
+        run("update users set quiz_with = ?, quiz_kind = 'n', quiz_at = ? where id = ?", cid, nowSec(), id);
+        if (me.banned) return send(chatId, "Доступ до бота обмежено.");
+        if (!me.lang) run("update users set lang = ? where id = ? and lang is null", guessLang(me.language_code), id);
+        if (!me.adult) {
+          await send(chatId, "💌 Тобі анонімна новорічна листівка! 🎄\n\nДва швидкі питання — і відкриємо її 🤫", { remove_keyboard: true });
+          return showAge(chatId);
+        }
+        run("update users set status = 'lobby' where id = ? and status = 'new'", id);
+        return showCard(id, cid);
+      }
+    }
     // 💋 ?start=k_<код> — друг кличе в «Поцілую · Побачення · Пропущу».
     if (startCode.startsWith("k_")) {
       const owner = one("select id, first_name from users where invite_code = ? limit 1", startCode.slice(2).replace(/[^a-z0-9]/gi, "").slice(0, 12));
@@ -2887,6 +2998,7 @@ async function onCommand(chatId, id, name, args, from) {
   if (name === "opinion" || name === "me") { ensure(id, from); return showOpinions(id); }
   if (name === "predict" || name === "2027") { ensure(id, from); return showPredict(id); }
   if (name === "santa") { ensure(id, from); return showSanta(id); }
+  if (name === "card") { ensure(id, from); return askCard(id); }
   if (name === "kdp" || name === "kiss") { ensure(id, from); return kdpRound(id); }
   if (name === "tod") { ensure(id, from); return truthOrDare(id); }
   if (name === "report") { ensure(id, from); return reportPartner(id); }
@@ -2908,6 +3020,8 @@ async function onText(message, id, text) {
   const pending = one("select pending from users where id = ?", id)?.pending;
   if ((pending === "santa_w" || pending === "santa_r") && me.status !== "chat") return santaSend(id, text, pending === "santa_w" ? "w" : "r");
   if (pending === "confess" && me.status !== "chat") return deliverConfession(id, text);
+  if (pending === "card" && me.status !== "chat") return saveCard(id, text);
+  if (pending?.startsWith("cardre:") && me.status !== "chat") return replyCard(id, pending.slice(7), text);
   if (pending === "wallpost" && me.status !== "chat") return savePost(id, "wall", text);
   if (pending === "qotd" && me.status !== "chat") return savePost(id, "qotd", text);
   if (pending?.startsWith("flirt:")) {
@@ -3059,6 +3173,7 @@ export async function handleUpdate(update) {
       else if (data.startsWith("lang:")) { ensure(id, from); await setLanguage(id, data.slice(5), queryId); }
       else if (data.startsWith("conf:")) await onConfessCallback(id, data, queryId, from);
       else if (data.startsWith("wall:")) await onWallCallback(id, data, update.callback_query);
+      else if (data.startsWith("card:")) { ensure(id, from); await onCardCallback(id, data, queryId); }
       else if (data.startsWith("kdp:")) { ensure(id, from); await onKdpCallback(id, data, queryId, update.callback_query.message?.message_id); }
       else if (data.startsWith("santa:")) { ensure(id, from); await onSantaCallback(id, data, queryId); }
       else if (data === "streak:go") { await tg("answerCallbackQuery", { callback_query_id: queryId, text: tr(id, "🔥 Серію продовжено!") }); await showLobby(id); }
@@ -3159,7 +3274,7 @@ export async function handleUpdate(update) {
 const COMMANDS = [
   ["start", "Почати"], ["game", "Гра в бутилочку"], ["search", "Знайти співрозмовника"], ["next", "Наступний співрозмовник"],
   ["stop", "Завершити діалог"], ["profile", "Мій профіль"], ["form", "Заповнити анкету"], ["photo", "Завантажити фото"],
-  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["test", "Тест сумісності"], ["me", "Що про мене думають"], ["tod", "Правда чи дія"], ["predict", "Передбачення на 2027"], ["santa", "Таємний Санта"], ["kiss", "Поцілую · Побачення · Пропущу"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
+  ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["test", "Тест сумісності"], ["me", "Що про мене думають"], ["tod", "Правда чи дія"], ["predict", "Передбачення на 2027"], ["santa", "Таємний Санта"], ["kiss", "Поцілую · Побачення · Пропущу"], ["card", "Новорічна листівка"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
   ["settings", "Налаштування"], ["language", "Змінити мову"], ["myid", "Мій Telegram ID"], ["stopnews", "Відписатись від новин"], ["startnews", "Знову отримувати новини"],
 ];
 export const commandList = (lang) => COMMANDS.map(([command, description]) => ({ command, description: L(lang, description) }));
