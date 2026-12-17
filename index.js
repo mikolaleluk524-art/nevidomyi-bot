@@ -170,7 +170,7 @@ function listen() {
   attachBottleGame(server);
   setLiveSource(() => gameStats());
   // 🎉 Щоденна вечірка о 21:00 (Київ): запрошення о 20:50 і подвійні серця на годину.
-  setInterval(() => { partyTick((type) => setGameEvent(type, 1)).catch((err) => console.error("[bot] party", err.message)); }, 30_000).unref();
+  setInterval(() => { partyTick((type, hours = 1) => setGameEvent(type, hours)).catch((err) => console.error("[bot] party", err.message)); }, 30_000).unref();
   // 🏆 Кінець сезону: нагороди топ-3 (перевірка щохвилини, нагороджує раз).
   setInterval(() => { seasonTick().catch((err) => console.error("[bot] season", err.message)); }, 60_000).unref();
   // Прибирання завислих пошуків і мовчазних діалогів (щоб новачків не з'єднувало з тими, хто вже пішов).

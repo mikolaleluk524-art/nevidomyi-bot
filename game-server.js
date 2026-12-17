@@ -798,6 +798,24 @@ export function setGameEvent(type, hours) {
     for (const ws of sockets.values()) send(ws, eventView());
     return { doubleUntil: events.doubleUntil };
   }
+  // 🎆 Рівно опівночі: за кожним столом випадкова пара — «Перший поцілунок 2027».
+  if (type === "ny_kiss") {
+    let pairs = 0;
+    for (const t of tables.values()) {
+      const all = t.players.filter(Boolean);
+      const humans = all.filter((p) => !p.bot);
+      if (all.length < 2 || !humans.length) continue;
+      const a = humans[Math.floor(Math.random() * humans.length)];
+      const rest = all.filter((p) => p !== a);
+      const b = rest[Math.floor(Math.random() * rest.length)];
+      for (const p of [a, b]) { p.hearts += 10; p.badge = "💋"; if (!p.bot) addPoints(p.id, 10); }
+      broadcast(t, { type: "notice", text: `🎆 З Новим 2027 роком! Перший поцілунок року: ${a.name} 💋 ${b.name}` });
+      broadcast(t, snapshot(t));
+      pairs++;
+    }
+    for (const ws of sockets.values()) if (!ws.table) send(ws, { type: "notice", text: "🎆 З Новим 2027 роком! 🥂" });
+    return { pairs };
+  }
   if (type === "free_rose") {
     withDb((db) => {
       db.exec("create table if not exists daily (user_id text primary key, last_day text, streak integer not null default 0, roses integer not null default 0, aims integer not null default 0)");
