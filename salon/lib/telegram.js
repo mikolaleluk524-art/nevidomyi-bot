@@ -287,6 +287,11 @@ export async function startTelegram() {
     await tg("setMyDescription", {
       description: "📒 Службовий зошит записів салону «Магія краси».\n\nНові записи, сторінка на кожен день і щоденна резервна копія — все тут.",
     }).catch(() => {});
+    // Одноразово: спільний доступ до зошита прибрано — власнику потрібні лише заявки на сайти
+    if (!getSecret("tg_unshare_v1")) {
+      setSecret("tg_chats", JSON.stringify(JSON.parse(getSecret("tg_chats") || "[]").filter((c) => !c.shared)));
+      setSecret("tg_unshare_v1", "1");
+    }
     console.log("[tg] бот:", (await botInfo())?.username);
     console.log("[tg] зошит отримують:", ownerChats().map((c) => `${c.name}${c.shared ? " (спільний)" : ""}`).join(", ") || "нікого", "| заявки на сайти:", getSecret("tg_studio_chat") ? "підключено" : "ні");
   } catch (e) {
