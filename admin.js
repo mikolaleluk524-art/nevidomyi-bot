@@ -217,7 +217,7 @@ export function adminRoutes(req, res) {
   const url = new URL(req.url, "http://localhost");
   const path = url.pathname;
 
-  if (["/admin/assistant", "/admin/broadcast", "/admin/event", "/admin/campaigns", "/admin/promo", "/admin/outreach"].includes(path)) {
+  if (["/admin/assistant", "/admin/broadcast", "/admin/event", "/admin/campaigns", "/admin/promo", "/admin/outreach", "/admin/purge-blocked"].includes(path)) {
     assistantRoute(req, res, path, url).catch((err) => {
       console.error("[admin] assistant", err.message);
       if (!res.headersSent) json(res, 500, { error: "failed" });
