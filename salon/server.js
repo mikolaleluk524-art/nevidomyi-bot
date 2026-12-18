@@ -21,7 +21,8 @@ import { lastSms, realPhone, sendSms, smsBalance, smsLog, smsOn, smsText, smsTic
 import { handleViber, setViberWebhook, verifySignature, viberInfo, viberLink, viberOn } from "./lib/viber.js";
 import { CLIENT_RATINGS, QUESTIONS, feedbackByToken, feedbackFor, feedbackList, feedbackToken, saveFeedback, summary } from "./lib/feedback.js";
 import { readTemplate, renderIndex, robots, sitemap } from "./lib/seo.js";
-import { botInfo, linkCode, ownerChats, removeChat, sendLeads, startTelegram, telegramOn } from "./lib/telegram.js";
+import { botInfo, linkCode, ownerChats, removeChat, sendLeads, sendStudio, startTelegram, telegramOn } from "./lib/telegram.js";
+const people = (n) => (n % 10 === 1 && n % 100 !== 11 ? "людина" : [2, 3, 4].includes(n % 10) && ![12, 13, 14].includes(n % 100) ? "людини" : "людей");
 import { addDays, hm, humanDate, isDate, kyivNow, kyivToUtc, toMin } from "./lib/time.js";
 import { notifyOwner, pushClient, saveSubscription, VAPID_PUBLIC } from "./lib/notify.js";
 import { activateGift, createGift, GIFT_PENDING_MINUTES, giftByCode, giftLog, publicGift, redeemGift } from "./lib/gifts.js";
@@ -743,6 +744,7 @@ async function adminApi(req, res, p, m, q) {
       requests: r("SELECT COUNT(*) n FROM bookings WHERE status = 'request'").n,
       payments: getSettings().onlinePay ? provider() : "off",
       telegram: telegramOn() && ownerChats().length > 0,
+      visitsWeek: one("SELECT COUNT(*) n FROM visits WHERE page = 'salon' AND day >= ?", addDays(today, -6)).n,
     });
   }
 
@@ -952,6 +954,8 @@ async function adminApi(req, res, p, m, q) {
     return send(res, 200, { ok: true });
   }
 
+  if (m === "GET" && p === "/api/admin/visits") return send(res, 200, { salon: visitStats("salon"), sait: visitStats("sait") });
+
   if (m === "GET" && p === "/api/admin/sources") {
     // Які QR-постери працюють: сканування → нові клієнтки → візити.
     const rows = all(
@@ -1004,6 +1008,7 @@ function serveStatic(req, res, url) {
   if (p === "/admin" || p === "/admin/") p = "/admin.html";
   if (p === "/poster" || p === "/poster/") p = "/poster.html";
   if (p === "/sait" || p === "/sait/") p = "/sait.html";
+  if (p === "/" || p === "/index.html" || p === "/sait.html") countVisit(req, p === "/sait.html" ? "sait" : "salon");
   const f = normalize(join(PUBLIC, p));
   if (p === "/" || p === "/index.html" || !f.startsWith(PUBLIC) || !existsSync(f) || !statSync(f).isFile()) {
     // Головна (і невідомі шляхи) — з текстом і даними для Google
@@ -1174,8 +1179,50 @@ function serveFile(res, f) {
 })();
 
 // ---------- фонові задачі: нагадування, згорання броней ----------
+// ---------- лічильник відвідувань ----------
+const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|whatsapp|telegram|viber|headless|lighthouse|curl|wget|python|node-fetch|monitor/i;
+function countVisit(req, page) {
+  try {
+    const ua = String(req.headers["user-agent"] || "");
+    if (!ua || BOT_UA.test(ua) || req.headers["purpose"] === "prefetch") return;
+    const ip = (req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+    let salt = getSecret("visit_salt");
+    if (!salt) setSecret("visit_salt", (salt = randomBytes(16).toString("hex")));
+    const day = kyivNow().date;
+    const vid = createHmac("sha256", salt).update(`${day}|${ip}|${ua}`).digest("base64url").slice(0, 16);
+    run("INSERT OR IGNORE INTO visits(day, vid, page, mobile) VALUES(?, ?, ?, ?)", day, vid, page, /Mobi|Android|iPhone/i.test(ua) ? 1 : 0);
+  } catch (e) {
+    console.error("[visits]", e.message);
+  }
+}
+function visitStats(page) {
+  const today = kyivNow().date;
+  const n = (from, to = today) => one("SELECT COUNT(*) n FROM visits WHERE page = ? AND day >= ? AND day <= ?", page, from, to).n;
+  const days = all("SELECT day, COUNT(*) n FROM visits WHERE page = ? AND day >= ? GROUP BY day ORDER BY day", page, addDays(today, -13));
+  return {
+    today: n(today),
+    yesterday: n(addDays(today, -1), addDays(today, -1)),
+    week: n(addDays(today, -6)),
+    month: n(addDays(today, -29)),
+    total: one("SELECT COUNT(*) n FROM visits WHERE page = ?", page).n,
+    since: one("SELECT MIN(day) d FROM visits").d,
+    days: Array.from({ length: 14 }, (_, i) => addDays(today, i - 13)).map((d) => ({ day: d, n: days.find((r) => r.day === d)?.n || 0 })),
+  };
+}
+
 async function tick() {
   const now = Date.now();
+  // Щоранку о 9:00 — власнику (чат заявок на сайти): скільки людей учора заходило
+  {
+    const { date, minutes } = kyivNow();
+    if (minutes >= 9 * 60 && getSecret("visits_report_day") !== date) {
+      setSecret("visits_report_day", date);
+      const y = addDays(date, -1);
+      const c = (pg) => one("SELECT COUNT(*) n FROM visits WHERE page = ? AND day = ?", pg, y).n;
+      const w = (pg) => one("SELECT COUNT(*) n FROM visits WHERE page = ? AND day >= ? AND day <= ?", pg, addDays(y, -6), y).n;
+      sendStudio(`👀 <b>Відвідування за вчора (${y.slice(8, 10)}.${y.slice(5, 7)})</b>\n\n💅 Сайт салону: <b>${c("salon")}</b> ${people(c("salon"))} · за 7 днів: ${w("salon")}\n💻 Сторінка «Зробимо сайт»: <b>${c("sait")}</b> ${people(c("sait"))} · за 7 днів: ${w("sait")}`).catch(() => {});
+    }
+  }
   // Нові ціни з 1 січня 2027: +50 грн на основні послуги (френч і ремонт — доповнення — без змін)
   if (kyivNow().date >= "2027-01-01" && !one("SELECT 1 FROM settings WHERE key = '_prices_2027'")) {
     run("UPDATE services SET price = price + 50 WHERE addon = 0");

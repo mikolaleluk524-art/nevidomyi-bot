@@ -191,6 +191,11 @@ async function handle(update) {
 }
 
 // ---------- заявки на сайти ----------
+export async function sendStudio(html) {
+  const chat = getSecret("tg_studio_chat");
+  if (!telegramOn() || !chat) return;
+  return tg("sendMessage", { chat_id: chat, parse_mode: "HTML", text: html, disable_notification: true });
+}
 export async function sendLeads() {
   const chat = getSecret("tg_studio_chat");
   if (!telegramOn() || !chat) return;

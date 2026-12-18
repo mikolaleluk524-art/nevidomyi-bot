@@ -88,7 +88,7 @@ const TABS = [
   ["reviews", "⭐ Відгуки"],
   ["clients", "👥 Клієнти"],
   ["gifts", "🎁 Подарунки"],
-  ["qr", "🔳 QR-постери"],
+  ["qr", "📊 Відвідування і QR"],
   ["settings", "⚙️ Салон"],
 ];
 // Рейтинг клієнтки (бачить лише майстер)
@@ -137,6 +137,7 @@ async function bookings(box) {
       <div class="stat"><b>${stats.monthVisits}</b><span>візитів/міс</span></div>
       <div class="stat"><b>${stats.clients}</b><span>клієнток</span></div>
       <div class="stat"><b>+${stats.newClients}</b><span>нових за 30 дн</span></div>
+      <a class="stat" href="#qr" style="grid-column:1/-1;text-decoration:none;color:inherit"><b>👀 ${stats.visitsWeek}</b><span>людей заходили на сайт за 7 днів →</span></a>
     </div>
     ${requests.length ? `<section class="section"><h2>📩 Нові заявки (${requests.length})</h2>
       <p class="small muted">Нові клієнтки. Час уже заброньовано — вирішіть, чи потрібна передоплата.</p>
@@ -634,10 +635,29 @@ async function gifts(box) {
 }
 
 // ---------- QR-постери ----------
+function visitsCard(title, v) {
+  const max = Math.max(1, ...v.days.map((d) => d.n));
+  return `<div class="card" style="margin-bottom:10px"><h3 style="margin-top:0">${title}</h3>
+    <div class="stats" style="grid-template-columns:repeat(2,1fr)">
+      <div class="stat"><b>${v.today}</b><span>сьогодні</span></div>
+      <div class="stat"><b>${v.yesterday}</b><span>вчора</span></div>
+      <div class="stat"><b>${v.week}</b><span>за 7 днів</span></div>
+      <div class="stat"><b>${v.month}</b><span>за 30 днів</span></div>
+    </div>
+    <p class="small muted" style="margin:8px 0 0">Усього: ${v.total}</p>
+    <div style="display:flex;align-items:flex-end;gap:3px;height:70px;margin-top:12px">${v.days
+      .map((d) => `<div title="${d.day.slice(8, 10)}.${d.day.slice(5, 7)}: ${d.n}" style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%"><span class="small muted" style="font-size:10px">${d.n || ""}</span><div style="width:100%;height:${Math.max(2, (d.n / max) * 50)}px;background:var(--accent);border-radius:3px 3px 0 0;opacity:${d.n ? 1 : 0.25}"></div><span class="small muted" style="font-size:9px">${d.day.slice(8, 10)}</span></div>`)
+      .join("")}</div></div>`;
+}
+
 async function qr(box) {
-  const sources = await api("/api/admin/sources");
+  const [sources, visits] = await Promise.all([api("/api/admin/sources"), api("/api/admin/visits")]);
   const places = [["door", "Двері кабінету"], ["entrance", "Підʼїзд"], ["stop", "Зупинка"], ["flyer", "Флаєр / візитка"], ["insta", "Instagram"]];
-  box.innerHTML = `<div class="card"><h3>Постер з QR-кодом</h3>
+  box.innerHTML = `<section class="section" style="margin-top:0"><h2>👀 Скільки людей заходило на сайт</h2>
+    <p class="small muted">Рахуємо людей, а не натискання: одна людина за день — один раз. Роботи Google і прев'ю посилань не рахуються.${visits.salon.since ? ` Рахуємо з ${visits.salon.since.slice(8, 10)}.${visits.salon.since.slice(5, 7)}.` : ""}</p>
+    ${visitsCard("💅 Сайт салону", visits.salon)}
+    ${visitsCard("💻 Сторінка «Зробимо такий застосунок»", visits.sait)}</section>
+    <div class="card"><h3>Постер з QR-кодом</h3>
       <p class="small muted">Оберіть, де висітиме постер — кожен отримає свій QR, і тут буде видно, звідки приходять клієнтки.</p>
       <label class="f"><span>Де висітиме</span><select id="src">${places.map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}<option value="custom">Інше…</option></select></label>
       <label class="f hidden" id="cwrap"><span>Назва місця латиницею (напр. stop-sadova)</span><input id="custom"></label>

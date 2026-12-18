@@ -308,6 +308,12 @@ if (!one("SELECT 1 FROM settings WHERE key = '_gverify_v2'")) {
   run("INSERT INTO settings(key, value) VALUES('_gverify_v2', '1')");
 }
 
+// Відвідування сайту: одна людина (хеш IP+браузер, без збереження IP) — один рядок на день і сторінку
+db.exec(`CREATE TABLE IF NOT EXISTS visits (
+  day TEXT NOT NULL, vid TEXT NOT NULL, page TEXT NOT NULL, mobile INTEGER DEFAULT 0,
+  PRIMARY KEY (day, vid, page)
+)`);
+
 // Заявки «зробіть нам такий сайт» (сторінка /sait)
 db.exec(`CREATE TABLE IF NOT EXISTS leads (
   id INTEGER PRIMARY KEY,
