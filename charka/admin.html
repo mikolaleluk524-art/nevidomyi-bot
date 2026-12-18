@@ -43,6 +43,7 @@ th{color:var(--mute);font-weight:500;font-size:13px}
 .tag{display:inline-block;border-radius:8px;padding:0 6px;font-size:12px;background:var(--line)}
 .tag.b{background:var(--bad);color:#2b0a15}
 .tag.r{background:var(--acc);color:#2b0a15}
+.ph{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.ph span{position:relative}.ph img{width:64px;height:80px;object-fit:cover;border-radius:8px;display:block}.ph button{position:absolute;top:2px;right:2px;min-height:24px;padding:0 6px;background:rgba(0,0,0,.7)}
 #login{max-width:380px;margin:60px auto;display:grid;gap:12px}
 #err{color:var(--bad)}
 @media(max-width:700px){thead{display:none}tr{display:grid;padding:10px 0;border-bottom:1px solid var(--line)}td{border:0;padding:3px 12px}td[data-l]::before{content:attr(data-l)': ';color:var(--mute)}}
@@ -84,7 +85,7 @@ function renderUsers(){
  const q=$('#q').value.trim().toLowerCase(),f=$('#f').value,day=Date.now()-864e5;
  const L=users.filter(u=>(!q||u.name.toLowerCase().includes(q)||u.id.includes(q))&&(f==='all'||(f==='online'&&u.online)||(f==='reported'&&u.reports)||(f==='banned'&&u.banned)||(f==='new'&&u.created>day)));
  $('#users').innerHTML=L.length?L.map(u=>`<tr>
-  <td data-l="Людина"><span class="av" style="background:${esc(u.color||'#8a6a74')}">${esc(u.name.slice(0,1).toUpperCase())}</span><b>${esc(u.name)}</b> <span class="note">${esc(u.id)}</span>${u.bio?'<br><span class="note">'+esc(u.bio)+'</span>':''}</td>
+  <td data-l="Людина"><span class="av" style="background:${esc(u.color||'#8a6a74')}">${esc(u.name.slice(0,1).toUpperCase())}</span><b>${esc(u.name)}</b> <span class="note">${esc(u.id)}</span>${u.bio?'<br><span class="note">'+esc(u.bio)+'</span>':''}${(u.photos||[]).length?'<div class="ph">'+u.photos.map(x=>`<span><img src="${esc(x)}" alt="фото"><button class="btn bad" data-dph="${esc(u.id)}" data-url="${esc(x)}">✕</button></span>`).join('')+'</div>':''}</td>
   <td data-l="Статус">${u.online?'<span class="dot"></span>онлайн':'—'}${u.onRadar?' · на радарі':''} ${u.reports?`<span class="tag r">${u.reports} скарг</span>`:''} ${u.banned?'<span class="tag b">бан</span>':''}</td>
   <td data-l="Оголошення">${u.offer?esc(u.offer.k+' · '+vol(u.offer.v))+(u.offer.t?'<br><span class="note">'+esc(u.offer.t)+'</span>':''):'—'}</td>
   <td data-l="Повідомлень">${u.msgs}</td><td data-l="Друзів">${u.friends}</td>
@@ -94,6 +95,7 @@ function renderUsers(){
 }
 document.addEventListener('click',async e=>{
  const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.dph){await api('delphoto',{id:d.dph,url:d.url});return load()}
  if(d.ban||d.del){if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Точно?';return}}
  if(d.ban)await api('ban',{id:d.ban,ban:true});else if(d.unban)await api('ban',{id:d.unban,ban:false});else if(d.del)await api('delete',{id:d.del});else return;
  load();

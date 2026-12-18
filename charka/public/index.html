@@ -53,6 +53,22 @@ ul.rows{display:grid;gap:8px;list-style:none;margin:0;padding:0}
 .row .rt small{font:12px Rubik,sans-serif;color:var(--mute)}
 .av{grid-row:1/3;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;font:700 19px Rubik,sans-serif;color:#2b0a15;position:relative}
 .av.big{width:84px;height:84px;font-size:36px}
+.av.ph{background-size:cover!important;background-position:center!important}
+.gal{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;gap:8px;margin:0 -16px 14px;padding:0 16px;scrollbar-width:none}
+.gal img{flex:0 0 auto;width:min(78vw,420px);aspect-ratio:4/5;object-fit:cover;border-radius:16px;scroll-snap-align:center;background:var(--card)}
+.gal img:only-child{width:100%}
+.tags{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.tags span{background:var(--card);border-radius:14px;padding:3px 10px;font-size:14px}
+.tags b{display:block;width:100%;font-size:13px;color:var(--mute);font-weight:500}
+.pgrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.pgrid .pc{position:relative;aspect-ratio:4/5;border-radius:12px;overflow:hidden;background:var(--bg)}
+.pgrid img{width:100%;height:100%;object-fit:cover;display:block}
+.pgrid .pc small{position:absolute;left:6px;top:6px;background:var(--acc);color:var(--accInk);border-radius:8px;padding:0 6px;font-size:11px;font-weight:700}
+.pgrid .pc .pb{position:absolute;left:0;right:0;bottom:0;display:flex;gap:4px;padding:6px;background:linear-gradient(transparent,rgba(0,0,0,.7))}
+.pgrid .pc .pb button{flex:1;min-height:32px;border-radius:8px;border:0;background:rgba(255,255,255,.9);color:#2b0a15;font-size:12px;font-weight:700;cursor:pointer}
+.pgrid .add{all:unset;cursor:pointer;aspect-ratio:4/5;border-radius:12px;border:2px dashed var(--line);display:grid;place-items:center;color:var(--mute);font-size:14px;text-align:center}
+.pgrid .add:focus-visible{outline:3px solid var(--acc)}
+.chk{display:flex;flex-wrap:wrap;gap:8px}
 .av i{position:absolute;right:-1px;bottom:-1px;width:13px;height:13px;border-radius:50%;background:var(--ok);border:2px solid var(--card)}
 .badge{display:inline-block;min-width:20px;text-align:center;background:var(--acc);color:var(--accInk);border-radius:10px;padding:0 6px;font:700 12px/20px Rubik,sans-serif}
 .empty{color:var(--mute);padding:18px;background:var(--card);border-radius:14px}
@@ -145,10 +161,17 @@ nav.tabs .badge{position:absolute;top:6px;left:calc(50% + 6px)}
   <div id="fOut"></div>
  </section>
  <section id="t-me" hidden>
-  <div class="card"><div class="ph"><div class="av big" id="myAv"></div><div><b id="myName"></b><span>Так тебе бачать інші</span></div></div>
-   <h3 style="margin-top:4px">Колір</h3><div class="colors" id="colors"></div>
-   <h3>Про себе</h3><textarea id="bio" maxlength="200" placeholder="Наприклад: люблю футбол і шашлик, шукаю компанію на вихідні"></textarea>
-   <div style="margin-top:10px"><button class="btn" id="saveP">Зберегти</button></div>
+  <div class="card"><div class="ph"><div class="av big" id="myAv"></div><div><b id="myName"></b><span>Моя анкета · <a href="#" id="preview" style="color:var(--acc)">як мене бачать</a></span></div></div>
+   <h3 style="margin-top:4px">Фото <span class="note">(до 6, перше — на аватарці)</span></h3>
+   <div class="pgrid" id="pgrid"></div><input type="file" id="pfile" accept="image/*" hidden>
+   <p class="note" style="margin:8px 0 0">Тільки свої фото, без оголеного тіла і без чужих людей. Дані про місце зйомки з фото автоматично видаляються.</p>
+   <div id="yearBox"><h3>Рік народження</h3><input type="number" id="pYear" min="1920" max="2010" inputmode="numeric"></div>
+   <label class="ck" style="display:flex;gap:10px;align-items:center;margin-top:12px"><input type="checkbox" id="pShowAge" style="width:22px;height:22px;accent-color:var(--acc)"> Показувати вік</label>
+   <h3>Шукаю</h3><div class="chk" id="pWant"></div>
+   <h3>Що пʼю</h3><div class="chk" id="pDrinks"></div>
+   <h3>Про себе</h3><textarea id="bio" maxlength="300" placeholder="Наприклад: люблю футбол і шашлик, шукаю компанію на вихідні"></textarea>
+   <h3>Колір аватарки <span class="note">(якщо без фото)</span></h3><div class="colors" id="colors"></div>
+   <div style="margin-top:14px"><button class="btn" id="saveP">Зберегти анкету</button></div>
   </div>
   <div class="card"><h2>Що є в тебе?</h2>
    <form class="row2" id="adF">
@@ -204,7 +227,7 @@ const dayOf=t=>{const d=new Date(t),n=new Date();const k=x=>x.getFullYear()+'-'+
 const when=t=>dayOf(t)==='Сьогодні'?hm(t):dayOf(t);
 const store={get(){try{return JSON.parse(localStorage.getItem('charka')||'{}')}catch(e){return{}}},set(o){try{localStorage.setItem('charka',JSON.stringify(o))}catch(e){}}};
 
-let saved=store.get(),ws=null,me=null,kinds=Object.keys(COL),colors=[],reasons=[],people=[],kind='Усе',rad=2000,tab='near',lastPos=null,hasLoc=false,watch=null;
+let wants=[],pWant=null,pDrinks=null,saved=store.get(),ws=null,me=null,kinds=Object.keys(COL),colors=[],reasons=[],people=[],kind='Усе',rad=2000,tab='near',lastPos=null,hasLoc=false,watch=null;
 let msgs=[],contacts={},friends=[],chatWith=null,typingFrom={},sheetId=null;
 
 function connect(){
@@ -214,7 +237,7 @@ function connect(){
   if(m.type==='error'){if(!me){$('#err').textContent=m.text;$('#join').hidden=false;$('#status').textContent=''}else toast(m.text);return}
   if(m.type==='info'){toast(m.text);return}
   if(m.type==='banned'){saved={};store.set(saved);me=null;$('#app').hidden=true;$('#nav').hidden=true;$('#chatView').hidden=true;$('#join').hidden=true;$('#status').textContent='';document.querySelector('main').insertAdjacentHTML('beforebegin','<div class="pad"><div class="wrap card" style="margin-top:24px"><h2>Акаунт заблоковано</h2><p class="note">Адміністратор заблокував цей акаунт за порушення <a href="/rules">правил</a>.</p></div></div>');return}
-  if(m.type==='welcome'){me=m.me;saved.token=m.token;store.set(saved);kinds=m.kinds;colors=m.colors;reasons=m.reasons;msgs=m.history;
+  if(m.type==='welcome'){me=m.me;saved.token=m.token;store.set(saved);kinds=m.kinds;wants=m.wants||[];colors=m.colors;reasons=m.reasons;msgs=m.history;
    $('#join').hidden=true;$('#app').hidden=false;$('#nav').hidden=false;$('#status').textContent='';
    $('#adK').innerHTML=kinds.map(k=>`<option>${esc(k)}</option>`).join('');
    if(lastPos)send({type:'loc',...lastPos});startGeo();renderMe();renderAll();if(chatWith)openChat(chatWith);return}
@@ -237,7 +260,7 @@ function startGeo(){
  watch=navigator.geolocation.watchPosition(p=>{hasLoc=true;$('#status').textContent='';lastPos={lat:p.coords.latitude,lng:p.coords.longitude};send({type:'loc',...lastPos});renderNear()},
   ()=>{$('#status').textContent='Геолокацію вимкнено';renderNear()},{enableHighAccuracy:false,maximumAge:60000,timeout:20000});
 }
-const av=(u,cls='')=>`<span class="av ${cls}" style="background:${esc(u?.color||'#8a6a74')}">${esc((u?.name||'?').slice(0,1).toUpperCase())}${u?.online?'<i></i>':''}</span>`;
+const av=(u,cls='')=>u?.photo?`<span class="av ph ${cls}" style="background:url('${esc(u.photo)}') ${esc(u.color||'#8a6a74')}">${u?.online?'<i></i>':''}</span>`:`<span class="av ${cls}" style="background:${esc(u?.color||'#8a6a74')}">${esc((u?.name||'?').slice(0,1).toUpperCase())}${u?.online?'<i></i>':''}</span>`;
 const rel=id=>(friends.find(f=>f.id===id)||{}).rel;
 
 // ---------- Поруч
@@ -317,18 +340,27 @@ function renderSheet(mode){
   <div class="btns" style="flex-direction:column">${reasons.map(x=>`<label class="row" style="grid-template-columns:24px 1fr;cursor:pointer"><input type="radio" name="rr" value="${esc(x)}" style="width:20px;height:20px;accent-color:var(--acc)"> ${esc(x)}</label>`).join('')}</div>
   <textarea id="rNote" maxlength="300" placeholder="Що сталося (необовʼязково)" style="margin-top:10px"></textarea>
   <div class="btns" style="margin-top:12px"><button class="btn" data-sendrep>Надіслати скаргу</button><button class="btn ghost" data-back>Назад</button></div>`;return}
- $('#sheetIn').innerHTML=`<div class="ph">${av(u,'big')}<div><b>${esc(u.name)}</b><span>${p?esc(dist(p.d))+' від тебе · ':''}${u.online?'онлайн':'не в мережі'}${r==='friend'?' · друг':''}</span></div></div>
+ $('#sheetIn').innerHTML=`${(u.photos||[]).length?`<div class="gal">${u.photos.map(x=>`<img src="${esc(x)}" alt="Фото ${esc(u.name)}" loading="lazy">`).join('')}</div>`:''}
+  <div class="ph">${(u.photos||[]).length?'':av(u,'big')}<div><b>${esc(u.name)}${u.age?', '+esc(u.age):''}</b><span>${p?esc(dist(p.d))+' від тебе · ':''}${u.online?'онлайн':'не в мережі'}${r==='friend'?' · друг':''}</span></div></div>
+  ${(u.want||[]).length?`<div class="tags"><b>Шукає</b>${u.want.map(x=>`<span>${esc(x)}</span>`).join('')}</div>`:''}
+  ${(u.drinks||[]).length?`<div class="tags"><b>Пʼє</b>${u.drinks.map(x=>`<span style="color:${COL[x]||'#fff'}">${esc(x)}</span>`).join('')}</div>`:''}
   ${u.bio?`<p class="bio">${esc(u.bio)}</p>`:''}
   ${o?`<div class="offer"><strong style="color:${COL[o.k]||'#fff'}">${esc(o.k)} · ${esc(vol(o.v))}</strong>${o.t?'<br>'+esc(o.t):''}</div>`:''}
-  <div class="btns"><button class="btn" data-chat="${esc(u.id)}">Написати</button>
+  ${u.id===me.id?`<div class="btns"><button class="btn ghost" data-close>Закрити</button></div>`:`<div class="btns"><button class="btn" data-chat="${esc(u.id)}">Написати</button>
   ${r==='friend'?`<button class="btn ghost" data-unf="${esc(u.id)}">Прибрати з друзів</button>`:r==='out'?`<button class="btn ghost" disabled>Запит надіслано</button>`:r==='in'?`<button class="btn ghost" data-acc="${esc(u.id)}">Прийняти в друзі</button>`:`<button class="btn ghost" data-add="${esc(u.id)}">Додати в друзі</button>`}</div>
-  <div class="btns" style="margin-top:16px"><button class="btn danger small" data-block="${esc(u.id)}">Заблокувати</button><button class="btn danger small" data-rep>Поскаржитися</button><button class="btn ghost small" data-close>Закрити</button></div>`;
+  <div class="btns" style="margin-top:16px"><button class="btn danger small" data-block="${esc(u.id)}">Заблокувати</button><button class="btn danger small" data-rep>Поскаржитися</button><button class="btn ghost small" data-close>Закрити</button></div>`}`;
 }
 
 // ---------- Профіль
-function renderMe(){
- if(!me)return;$('#myAv').outerHTML=`<div class="av big" id="myAv" style="background:${esc(me.color)}">${esc(me.name.slice(0,1).toUpperCase())}</div>`;
- $('#myName').textContent=me.name;if(document.activeElement!==$('#bio'))$('#bio').value=me.bio||'';
+function renderMe(keep){
+ if(!me)return;$('#myAv').outerHTML=av({...me,online:false},'big').replace('<span','<div id="myAv"').replace(/<\/span>$/,'</div>');
+ $('#myName').textContent=me.name+(me.age?', '+me.age:'');if(document.activeElement!==$('#bio')&&!keep)$('#bio').value=me.bio||'';
+ const ph=me.photos||[];
+ $('#pgrid').innerHTML=ph.map((x,i)=>`<div class="pc"><img src="${esc(x)}" alt="Моє фото">${i===0?'<small>Аватарка</small>':''}<div class="pb">${i?`<button data-pmain="${esc(x)}" aria-label="Зробити аватаркою">★</button>`:''}<button data-pdel="${esc(x)}" aria-label="Видалити фото">✕</button></div></div>`).join('')+(ph.length<6?`<button class="add" id="padd">＋<br>Додати фото</button>`:'');
+ $('#yearBox').hidden=!!me.hasYear;
+ if(!keep){$('#pShowAge').checked=me.showAge!==false;pWant=new Set(me.want||[]);pDrinks=new Set(me.drinks||[])}
+ $('#pWant').innerHTML=wants.map(x=>`<button class="chip${pWant.has(x)?' on':''}" data-pw="${esc(x)}">${esc(x)}</button>`).join('');
+ $('#pDrinks').innerHTML=kinds.map(x=>`<button class="chip${pDrinks.has(x)?' on':''}" data-pdr="${esc(x)}">${esc(x)}</button>`).join('');
  $('#colors').innerHTML=colors.map(c=>`<button data-col="${c}" class="${c===me.color?'on':''}" style="background:${c}" aria-label="Колір"></button>`).join('');
  const o=me.offer;$('#myAd').innerHTML=o?`Твоє оголошення: <strong style="color:var(--acc)">${esc(o.k)} · ${esc(vol(o.v))}</strong>${o.t?' — '+esc(o.t):''} <button class="btn ghost small" id="adX">Прибрати</button>`:'Поки нічого не виставлено. Тебе все одно видно як «шукає компанію».';
  radar();
@@ -354,7 +386,12 @@ document.addEventListener('click',e=>{
  if('back' in d)return renderSheet();
  if('sendrep' in d){const r=document.querySelector('input[name=rr]:checked');if(!r){toast('Вибери причину');return}send({type:'report',id:sheetId,reason:r.value,note:$('#rNote').value});if(chatWith===sheetId)closeChat();closeSheet();return}
  if('close' in d)return closeSheet();
- if(d.col){send({type:'profile',bio:$('#bio').value,color:d.col});return}
+ if(d.col){me.color=d.col;saveProfile(false);return}
+ if(d.pw){pWant.has(d.pw)?pWant.delete(d.pw):pWant.add(d.pw);renderMe(true);return}
+ if(d.pdr){pDrinks.has(d.pdr)?pDrinks.delete(d.pdr):pDrinks.add(d.pdr);renderMe(true);return}
+ if(t.id==='padd'){$('#pfile').click();return}
+ if(d.pdel){if(!t.dataset.sure){t.dataset.sure=1;t.textContent='Точно?';return}photoApi('DELETE','/api/photo/'+keyOf(d.pdel));return}
+ if(d.pmain){photoApi('POST','/api/photo/'+keyOf(d.pmain)+'/main');return}
  if(d.id)return openSheet(d.id);
 });
 $('#radar').addEventListener('keydown',e=>{const g=e.target.closest('.pin');if(g&&(e.key==='Enter'||e.key===' ')){e.preventDefault();openSheet(g.dataset.id)}});
@@ -366,7 +403,18 @@ addEventListener('popstate',()=>{if(chatWith)closeChat()});
 let lastTyping=0;$('#chI').addEventListener('input',()=>{const n=Date.now();if(chatWith&&n-lastTyping>2500){lastTyping=n;send({type:'typing',to:chatWith})}});
 $('#chI').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&matchMedia('(pointer:fine)').matches){e.preventDefault();$('#chF').requestSubmit()}});
 $('#chF').onsubmit=e=>{e.preventDefault();const v=$('#chI').value.trim();if(!v||!chatWith)return;send({type:'msg',to:chatWith,text:v});$('#chI').value=''};
-$('#saveP').onclick=()=>{send({type:'profile',bio:$('#bio').value,color:me.color});toast('Збережено')};
+function saveProfile(t=true){send({type:'profile',bio:$('#bio').value,color:me.color,drinks:[...pDrinks],want:[...pWant],showAge:$('#pShowAge').checked,year:+$('#pYear').value||undefined});if(t)toast('Анкету збережено')}
+$('#saveP').onclick=()=>saveProfile();
+$('#preview').onclick=e=>{e.preventDefault();contacts[me.id]={...me,online:true};openSheet(me.id)};
+const keyOf=u=>u.split('_').pop().replace('.jpg','');
+async function photoApi(method,url,body){try{const r=await fetch(url,{method,headers:{'x-token':saved.token,...(body?{'content-type':'image/jpeg'}:{})},body});const j=await r.json();if(!r.ok)toast(j.error||'Помилка')}catch(e){toast('Немає звʼязку')}}
+// Стискаємо фото на телефоні: до 800 px, JPEG. Перемальовка через canvas прибирає EXIF (зокрема GPS).
+$('#pfile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;toast('Завантажую фото…');
+ try{const img=await new Promise((ok,no)=>{const i=new Image();i.onload=()=>ok(i);i.onerror=no;i.src=URL.createObjectURL(f)});
+  const k=Math.min(1,800/Math.max(img.naturalWidth,img.naturalHeight)),c=document.createElement('canvas');c.width=Math.round(img.naturalWidth*k);c.height=Math.round(img.naturalHeight*k);
+  c.getContext('2d').drawImage(img,0,0,c.width,c.height);URL.revokeObjectURL(img.src);
+  let q=.85,b;do{b=await new Promise(r=>c.toBlob(r,'image/jpeg',q));q-=.1}while(b.size>380000&&q>.3);
+  await photoApi('POST','/api/photo',b);toast('Фото додано')}catch(err){toast('Не вийшло відкрити фото')}};
 $('#adF').onsubmit=e=>{e.preventDefault();const v=parseFloat($('#adV').value);if(!(v>0))return;send({type:'offer',k:$('#adK').value,v,t:$('#adN').value.trim()});me.offer={k:$('#adK').value,v,t:$('#adN').value.trim()};renderMe();toast('Опубліковано')};
 $('#myAd').addEventListener('click',e=>{if(e.target.id==='adX'){me.offer=null;send({type:'offer',offer:null});renderMe()}});
 $('#del').onclick=e=>{const b=e.currentTarget;if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Натисни ще раз, щоб видалити назавжди';return}send({type:'bye'});saved={};store.set(saved);setTimeout(()=>location.reload(),300)};

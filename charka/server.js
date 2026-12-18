@@ -10,6 +10,7 @@ const { DatabaseSync } = require('node:sqlite');
 const PORT = process.env.PORT || 3000;
 const MAX_KM = 5;                 // далі 5 км нікого не показуємо
 const KINDS = ['Горілка', 'Пиво', 'Вино', 'Коньяк', 'Самогон', 'Інше'];
+const WANTS = ['Компанію випити', 'Поговорити', 'Знайомства', 'Друзів', 'Подивитись футбол', 'Шашлики'];
 const COLORS = ['#ff5c8a', '#ffd23f', '#9fe3b0', '#7cc4ff', '#f08c3a', '#b9a3ff'];
 const REASONS = ['Спам', 'Образи чи погрози', 'Неповнолітній', 'Шахрайство', 'Інше'];
 
@@ -28,11 +29,15 @@ if (!cols('users').includes('bio')) db.exec("ALTER TABLE users ADD COLUMN bio TE
 if (!cols('users').includes('color')) db.exec("ALTER TABLE users ADD COLUMN color TEXT DEFAULT ''");
 if (!cols('users').includes('banned')) db.exec('ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0');
 if (!cols('users').includes('last_seen')) db.exec('ALTER TABLE users ADD COLUMN last_seen INTEGER DEFAULT 0');
+if (!cols('users').includes('photo')) db.exec('ALTER TABLE users ADD COLUMN photo INTEGER DEFAULT 0');
+if (!cols('users').includes('photos')) db.exec("ALTER TABLE users ADD COLUMN photos TEXT DEFAULT '[]'");
+if (!cols('users').includes('anketa')) db.exec("ALTER TABLE users ADD COLUMN anketa TEXT DEFAULT '{}'");
+if (!cols('users').includes('year')) db.exec('ALTER TABLE users ADD COLUMN year INTEGER DEFAULT 0');
 if (!cols('msgs').includes('read')) db.exec('ALTER TABLE msgs ADD COLUMN read INTEGER DEFAULT 0');
 
 const q = {
-  save: db.prepare(`INSERT INTO users(id,token,name,offer,blocked,created,bio,color) VALUES(?,?,?,?,?,?,?,?)
-    ON CONFLICT(id) DO UPDATE SET name=excluded.name, offer=excluded.offer, blocked=excluded.blocked, bio=excluded.bio, color=excluded.color`),
+  save: db.prepare(`INSERT INTO users(id,token,name,offer,blocked,created,bio,color,photos,anketa,year) VALUES(?,?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET name=excluded.name, offer=excluded.offer, blocked=excluded.blocked, bio=excluded.bio, color=excluded.color, photos=excluded.photos, anketa=excluded.anketa, year=excluded.year`),
   del: db.prepare('DELETE FROM users WHERE id=?'),
   delMsgs: db.prepare('DELETE FROM msgs WHERE sender=? OR receiver=?'),
   delFriends: db.prepare('DELETE FROM friends WHERE a=? OR b=?'),
@@ -58,10 +63,10 @@ const q = {
 /** id -> {id, token, name, bio, color, ws, lat, lng, offer, blocked:Set, msgTimes:[], seed} */
 const users = new Map();
 const byToken = new Map();
-const persist = u => q.save.run(u.id, u.token, u.name, u.offer ? JSON.stringify(u.offer) : null, JSON.stringify([...u.blocked]), Date.now(), u.bio || '', u.color || '');
+const persist = u => q.save.run(u.id, u.token, u.name, u.offer ? JSON.stringify(u.offer) : null, JSON.stringify([...u.blocked]), Date.now(), u.bio || '', u.color || '', JSON.stringify(u.photos || []), JSON.stringify(u.anketa || {}), u.year || 0);
 for (const r of db.prepare('SELECT * FROM users').all()) {
   const u = { id: r.id, token: r.token, name: r.name, bio: r.bio || '', color: r.color || COLORS[0], ws: null, lat: null, lng: null,
-    offer: r.offer ? JSON.parse(r.offer) : null, blocked: new Set(JSON.parse(r.blocked || '[]')), msgTimes: [], seed: { a: Math.random(), d: Math.random() }, banned: !!r.banned, created: r.created, lastSeen: r.last_seen || 0 };
+    offer: r.offer ? JSON.parse(r.offer) : null, blocked: new Set(JSON.parse(r.blocked || '[]')), msgTimes: [], seed: { a: Math.random(), d: Math.random() }, banned: !!r.banned, created: r.created, lastSeen: r.last_seen || 0, photos: JSON.parse(r.photos || '[]'), anketa: JSON.parse(r.anketa || '{}'), year: r.year || 0 };
   users.set(u.id, u); byToken.set(u.token, u);
 }
 const prune = () => q.prune.run(Date.now() - 30 * 864e5);   // переписки старші 30 днів видаляються
@@ -88,7 +93,7 @@ app.get('/admin/api/users', (_, res) => {
   const mc = Object.fromEntries(q.msgCount.all().map(r => [r.id, r.n])), fc = Object.fromEntries(q.fCount.all().map(r => [r.id, r.n]));
   const rc = {}; for (const r of q.reports.all()) rc[r.target] = (rc[r.target] || 0) + 1;
   res.json([...users.values()].map(u => ({ id: u.id, name: u.name, bio: u.bio, color: u.color, offer: u.offer, online: !!u.ws, onRadar: !!(u.ws && u.lat != null),
-    banned: !!u.banned, created: u.created || 0, lastSeen: u.ws ? Date.now() : u.lastSeen || 0, msgs: mc[u.id] || 0, friends: fc[u.id] || 0, reports: rc[u.id] || 0 }))
+    banned: !!u.banned, photos: urls(u), created: u.created || 0, lastSeen: u.ws ? Date.now() : u.lastSeen || 0, msgs: mc[u.id] || 0, friends: fc[u.id] || 0, reports: rc[u.id] || 0 }))
     .sort((a, b) => b.online - a.online || b.lastSeen - a.lastSeen));
 });
 app.get('/admin/api/reports', (_, res) => res.json(q.reports.all()));
@@ -102,6 +107,40 @@ app.post('/admin/api/delete', (req, res) => {
   const u = users.get(String(req.body.id)); if (!u) return res.status(404).json({ error: 'Немає такого' });
   if (u.ws) { send(u.ws, { type: 'banned' }); try { u.ws.close(); } catch {} }
   console.log('АДМІН видалив', u.id); remove(u); res.json({ ok: true });
+});
+// ---------- Фото: до 6 штук, JPEG до 300 КБ. Телефон сам стискає до 800 px і прибирає дані про місце зйомки.
+const PHOTO_DIR = path.join(DATA_DIR, 'photos');
+fs.mkdirSync(PHOTO_DIR, { recursive: true });
+const safeKey = k => String(k).replace(/[^a-z0-9]/gi, '').slice(0, 20);
+const photoFile = (id, k) => path.join(PHOTO_DIR, `${safeKey(id)}_${safeKey(k)}.jpg`);
+const delPhoto = (u, k) => { try { fs.unlinkSync(photoFile(u.id, k)); } catch {} u.photos = (u.photos || []).filter(x => x !== k); };
+const delAllPhotos = u => { for (const k of [...(u.photos || [])]) delPhoto(u, k); };
+const changed = u => { persist(u); send(u.ws, { type: 'me', me: mine(u) }); pushSocialAround(u); broadcast(); };
+const authed = req => { const u = byToken.get(String(req.get('x-token') || '')); return u && !u.banned ? u : null; };
+app.use('/photos', express.static(PHOTO_DIR, { maxAge: '365d', immutable: true, fallthrough: false }));
+app.post('/api/photo', express.raw({ type: 'image/jpeg', limit: '400kb' }), (req, res) => {
+  const u = authed(req); if (!u) return res.status(403).json({ error: 'Увійди заново' });
+  if ((u.photos || []).length >= 6) return res.status(400).json({ error: 'Максимум 6 фото' });
+  const b = req.body;
+  if (!Buffer.isBuffer(b) || b.length < 500 || b[0] !== 0xFF || b[1] !== 0xD8) return res.status(400).json({ error: 'Це не фото' });
+  const k = Date.now().toString(36); fs.writeFileSync(photoFile(u.id, k), b);
+  u.photos = [...(u.photos || []), k]; changed(u); res.json({ ok: true });
+});
+app.post('/api/photo/:k/main', (req, res) => {
+  const u = authed(req); if (!u) return res.status(403).json({ error: 'Увійди заново' });
+  const k = safeKey(req.params.k); if (!u.photos.includes(k)) return res.status(404).json({ error: 'Немає' });
+  u.photos = [k, ...u.photos.filter(x => x !== k)]; changed(u); res.json({ ok: true });
+});
+app.delete('/api/photo/:k', (req, res) => {
+  const u = authed(req); if (!u) return res.status(403).json({ error: 'Увійди заново' });
+  delPhoto(u, safeKey(req.params.k)); changed(u); res.json({ ok: true });
+});
+app.post('/admin/api/delphoto', (req, res) => {
+  const u = users.get(String(req.body.id)); if (!u) return res.status(404).json({ error: 'Немає такого' });
+  const k = req.body.url ? safeKey(String(req.body.url).split('_').pop().replace('.jpg', '')) : null;
+  if (k) delPhoto(u, k); else delAllPhotos(u);
+  console.log('АДМІН прибрав фото', u.id, k || 'усі');
+  send(u.ws, { type: 'info', text: 'Адміністратор прибрав твоє фото за порушення правил' }); changed(u); res.json({ ok: true });
 });
 app.get('/admin', (_, res) => res.sendFile(path.join(__dirname, 'admin.html')));
 const server = http.createServer(app);
@@ -128,7 +167,12 @@ function fuzz(lat, lng, seed) {
   const ang = seed.a * 2 * Math.PI, dist = 60 + seed.d * 90;
   return { lat: lat + (dist * Math.cos(ang)) / 111320, lng: lng + (dist * Math.sin(ang)) / (111320 * Math.cos(lat * Math.PI / 180)) };
 }
-const pub = u => ({ id: u.id, name: u.name, bio: u.bio, color: u.color, online: !!u.ws, offer: u.offer });
+const urls = u => (u.photos || []).map(k => `/photos/${u.id}_${k}.jpg`);
+const photoUrl = u => urls(u)[0] || '';
+const ageOf = u => u.year && u.anketa?.showAge !== false ? new Date().getFullYear() - u.year : null;
+const pub = u => ({ id: u.id, name: u.name, bio: u.bio, color: u.color, photo: photoUrl(u), photos: urls(u), age: ageOf(u),
+  drinks: u.anketa?.drinks || [], want: u.anketa?.want || [], online: !!u.ws, offer: u.offer });
+const mine = u => ({ ...pub(u), offer: u.offer, showAge: u.anketa?.showAge !== false, hasYear: !!u.year });
 
 function nearbyFor(me) {
   if (me.lat == null) return [];
@@ -189,11 +233,11 @@ wss.on('connection', ws => {
         if (name.length < 2) return send(ws, { type: 'error', text: 'Імʼя має бути хоча б з 2 літер' });
         if (!(year > 1900 && now - year >= 18)) return send(ws, { type: 'error', text: 'Сервіс тільки для повнолітніх (18+)' });
         me = { id: crypto.randomUUID().slice(0, 8), token: crypto.randomBytes(16).toString('hex'), name, bio: '', color: COLORS[Math.floor(Math.random() * COLORS.length)],
-          ws, lat: null, lng: null, offer: null, blocked: new Set(), msgTimes: [], seed: { a: Math.random(), d: Math.random() }, created: Date.now(), lastSeen: Date.now() };
+          ws, lat: null, lng: null, offer: null, blocked: new Set(), msgTimes: [], seed: { a: Math.random(), d: Math.random() }, created: Date.now(), lastSeen: Date.now(), photos: [], anketa: {}, year };
         users.set(me.id, me); byToken.set(me.token, me); persist(me);
       }
       const history = q.hist.all(me.id, me.id).reverse().map(r => ({ id: r.id, from: r.sender, to: r.receiver, text: r.text, at: r.at, read: !!r.read }));
-      send(ws, { type: 'welcome', me: { ...pub(me), offer: me.offer }, token: me.token, kinds: KINDS, colors: COLORS, reasons: REASONS, history });
+      send(ws, { type: 'welcome', me: mine(me), token: me.token, kinds: KINDS, wants: WANTS, colors: COLORS, reasons: REASONS, history });
       pushSocialAround(me);
       return broadcast();
     }
@@ -214,10 +258,12 @@ wss.on('connection', ws => {
         persist(me); pushSocialAround(me); return broadcast();
       }
       case 'profile': {
-        me.bio = clean(m.bio, 200);
+        me.bio = clean(m.bio, 300);
         if (COLORS.includes(m.color)) me.color = m.color;
-        persist(me); send(ws, { type: 'me', me: { ...pub(me), offer: me.offer } });
-        pushSocialAround(me); return broadcast();
+        me.anketa = { drinks: (Array.isArray(m.drinks) ? m.drinks : []).filter(x => KINDS.includes(x)).slice(0, 6),
+          want: (Array.isArray(m.want) ? m.want : []).filter(x => WANTS.includes(x)).slice(0, 6), showAge: m.showAge !== false };
+        if (!me.year && Number(m.year) > 1900 && new Date().getFullYear() - Number(m.year) >= 18 && Number(m.year) < 2100) me.year = Number(m.year);
+        changed(me); return;
       }
       case 'msg': {
         const to = users.get(m.to), text = clean(m.text, 1000);
@@ -279,7 +325,7 @@ wss.on('connection', ws => {
 function remove(u) {
   const rel = related(u);
   users.delete(u.id); byToken.delete(u.token);
-  q.del.run(u.id); q.delMsgs.run(u.id, u.id); q.delFriends.run(u.id, u.id);
+  delAllPhotos(u); q.del.run(u.id); q.delMsgs.run(u.id, u.id); q.delFriends.run(u.id, u.id);
   for (const id of rel) pushSocial(users.get(id));
   broadcast();
 }
