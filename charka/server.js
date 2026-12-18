@@ -1,60 +1,85 @@
-// Бадьоро — сервер: роздає сторінку, тримає WebSocket, рахує хто поруч, пересилає повідомлення.
+// Бадьоро — сервер: сторінка, WebSocket, хто поруч, чати, друзі, скарги.
 const http = require('http');
 const path = require('path');
+const fs = require('fs');
 const crypto = require('crypto');
 const express = require('express');
 const { WebSocketServer } = require('ws');
+const { DatabaseSync } = require('node:sqlite');
 
 const PORT = process.env.PORT || 3000;
 const MAX_KM = 5;                 // далі 5 км нікого не показуємо
 const KINDS = ['Горілка', 'Пиво', 'Вино', 'Коньяк', 'Самогон', 'Інше'];
+const COLORS = ['#ff5c8a', '#ffd23f', '#9fe3b0', '#7cc4ff', '#f08c3a', '#b9a3ff'];
+const REASONS = ['Спам', 'Образи чи погрози', 'Неповнолітній', 'Шахрайство', 'Інше'];
 
-const app = express();
-// Звʼязок сайту з Android-застосунком (без цього в застосунку зверху видно адресний рядок).
-// Відбитки: ключ завантаження + (додати пізніше) ключ підпису Google Play через змінну PLAY_SHA256.
-const FINGERPRINTS = ['9A:B4:1E:69:E3:E9:A5:74:DF:0B:7E:5A:B0:DC:13:0A:D9:ED:01:75:49:7C:C1:EB:2E:90:7E:39:3D:DD:90:19', ...String(process.env.PLAY_SHA256 || '').split(',').map(s => s.trim()).filter(Boolean)];
-app.get('/.well-known/assetlinks.json', (_, res) => res.json([{ relation: ['delegate_permission/common.handle_all_urls'],
-  target: { namespace: 'android_app', package_name: 'ua.badoro.app', sha256_cert_fingerprints: FINGERPRINTS } }]));
-app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
-app.get('/health', (_, res) => res.json({ ok: true, online: users.size }));
-const server = http.createServer(app);
-const wss = new WebSocketServer({ server, maxPayload: 4096 });
-
-/** id -> {id, token, name, ws, lat, lng, offer, blocked:Set, msgTimes:[]} */
-const users = new Map();
-const byToken = new Map();
-
-// --- База: SQLite-файл у DATA_DIR (на Railway це окремий диск). Місцезнаходження НЕ зберігаємо.
-const fs = require('fs');
-const { DatabaseSync } = require('node:sqlite');
+// ---------- База (SQLite у DATA_DIR або на томі Railway). Місцезнаходження НЕ зберігаємо.
 const DATA_DIR = process.env.DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || path.join(__dirname, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, 'charka.sqlite'));
 db.exec(`PRAGMA journal_mode=WAL;
 CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, token TEXT UNIQUE, name TEXT, offer TEXT, blocked TEXT, created INTEGER);
 CREATE TABLE IF NOT EXISTS msgs(id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, receiver TEXT, text TEXT, at INTEGER);
-CREATE INDEX IF NOT EXISTS msgs_s ON msgs(sender); CREATE INDEX IF NOT EXISTS msgs_r ON msgs(receiver);`);
+CREATE INDEX IF NOT EXISTS msgs_s ON msgs(sender); CREATE INDEX IF NOT EXISTS msgs_r ON msgs(receiver);
+CREATE TABLE IF NOT EXISTS friends(a TEXT, b TEXT, status TEXT, at INTEGER, PRIMARY KEY(a,b));
+CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT, reporter TEXT, target TEXT, reason TEXT, note TEXT, at INTEGER);`);
+const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
+if (!cols('users').includes('bio')) db.exec("ALTER TABLE users ADD COLUMN bio TEXT DEFAULT ''");
+if (!cols('users').includes('color')) db.exec("ALTER TABLE users ADD COLUMN color TEXT DEFAULT ''");
+if (!cols('msgs').includes('read')) db.exec('ALTER TABLE msgs ADD COLUMN read INTEGER DEFAULT 0');
+
 const q = {
-  save: db.prepare('INSERT INTO users(id,token,name,offer,blocked,created) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, offer=excluded.offer, blocked=excluded.blocked'),
+  save: db.prepare(`INSERT INTO users(id,token,name,offer,blocked,created,bio,color) VALUES(?,?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET name=excluded.name, offer=excluded.offer, blocked=excluded.blocked, bio=excluded.bio, color=excluded.color`),
   del: db.prepare('DELETE FROM users WHERE id=?'),
   delMsgs: db.prepare('DELETE FROM msgs WHERE sender=? OR receiver=?'),
+  delFriends: db.prepare('DELETE FROM friends WHERE a=? OR b=?'),
   msg: db.prepare('INSERT INTO msgs(sender,receiver,text,at) VALUES(?,?,?,?)'),
-  hist: db.prepare('SELECT sender,receiver,text,at FROM msgs WHERE sender=? OR receiver=? ORDER BY id DESC LIMIT 300'),
+  hist: db.prepare('SELECT id,sender,receiver,text,at,read FROM msgs WHERE sender=? OR receiver=? ORDER BY id DESC LIMIT 500'),
+  partners: db.prepare('SELECT DISTINCT CASE WHEN sender=? THEN receiver ELSE sender END AS p FROM msgs WHERE sender=? OR receiver=?'),
+  markRead: db.prepare('UPDATE msgs SET read=1 WHERE sender=? AND receiver=? AND read=0'),
   prune: db.prepare('DELETE FROM msgs WHERE at < ?'),
+  // friends: рядок (a,b) означає «a → b». status: 'req' (запит) або 'ok' (друзі, зберігається в обидва боки)
+  fGet: db.prepare('SELECT status FROM friends WHERE a=? AND b=?'),
+  fSet: db.prepare('INSERT INTO friends(a,b,status,at) VALUES(?,?,?,?) ON CONFLICT(a,b) DO UPDATE SET status=excluded.status'),
+  fDel: db.prepare('DELETE FROM friends WHERE (a=? AND b=?) OR (a=? AND b=?)'),
+  fOf: db.prepare('SELECT a,b,status FROM friends WHERE a=? OR b=?'),
+  report: db.prepare('INSERT INTO reports(reporter,target,reason,note,at) VALUES(?,?,?,?,?)'),
+  reports: db.prepare('SELECT r.id, r.reason, r.note, r.at, r.target, t.name AS tname, r.reporter, f.name AS rname FROM reports r LEFT JOIN users t ON t.id=r.target LEFT JOIN users f ON f.id=r.reporter ORDER BY r.id DESC LIMIT 200'),
 };
-const persist = u => q.save.run(u.id, u.token, u.name, u.offer ? JSON.stringify(u.offer) : null, JSON.stringify([...u.blocked]), Date.now());
+
+/** id -> {id, token, name, bio, color, ws, lat, lng, offer, blocked:Set, msgTimes:[], seed} */
+const users = new Map();
+const byToken = new Map();
+const persist = u => q.save.run(u.id, u.token, u.name, u.offer ? JSON.stringify(u.offer) : null, JSON.stringify([...u.blocked]), Date.now(), u.bio || '', u.color || '');
 for (const r of db.prepare('SELECT * FROM users').all()) {
-  const u = { id: r.id, token: r.token, name: r.name, ws: null, lat: null, lng: null, offer: r.offer ? JSON.parse(r.offer) : null,
-    blocked: new Set(JSON.parse(r.blocked || '[]')), msgTimes: [], seed: { a: Math.random(), d: Math.random() } };
+  const u = { id: r.id, token: r.token, name: r.name, bio: r.bio || '', color: r.color || COLORS[0], ws: null, lat: null, lng: null,
+    offer: r.offer ? JSON.parse(r.offer) : null, blocked: new Set(JSON.parse(r.blocked || '[]')), msgTimes: [], seed: { a: Math.random(), d: Math.random() } };
   users.set(u.id, u); byToken.set(u.token, u);
 }
-// Переписки старші за 30 днів видаляємо
-const prune = () => q.prune.run(Date.now() - 30 * 864e5);
+const prune = () => q.prune.run(Date.now() - 30 * 864e5);   // переписки старші 30 днів видаляються
 prune(); setInterval(prune, 6 * 3600e3);
 
-const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
-const send = (ws, o) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+// ---------- HTTP
+const app = express();
+// Звʼязок сайту з Android-застосунком. Відбиток ключа Google Play додається через змінну PLAY_SHA256.
+const FINGERPRINTS = ['9A:B4:1E:69:E3:E9:A5:74:DF:0B:7E:5A:B0:DC:13:0A:D9:ED:01:75:49:7C:C1:EB:2E:90:7E:39:3D:DD:90:19', ...String(process.env.PLAY_SHA256 || '').split(',').map(s => s.trim()).filter(Boolean)];
+app.get('/.well-known/assetlinks.json', (_, res) => res.json([{ relation: ['delegate_permission/common.handle_all_urls'],
+  target: { namespace: 'android_app', package_name: 'ua.badoro.app', sha256_cert_fingerprints: FINGERPRINTS } }]));
+app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+app.get('/health', (_, res) => res.json({ ok: true, users: users.size, online: [...users.values()].filter(u => u.ws).length }));
+// Скарги для модерації: /admin/reports?key=ADMIN_KEY (змінна ADMIN_KEY на Railway)
+app.get('/admin/reports', (req, res) => {
+  if (!process.env.ADMIN_KEY || req.query.key !== process.env.ADMIN_KEY) return res.status(403).send('Немає доступу');
+  res.json(q.reports.all());
+});
+const server = http.createServer(app);
+const wss = new WebSocketServer({ server, maxPayload: 4096 });
 
+// ---------- Допоміжне
+const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u0009\u000b-\u001f]/g, ' ').trim().slice(0, n);
+const send = (ws, o) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
+const blockedEither = (a, b) => a.blocked.has(b.id) || b.blocked.has(a.id);
 function haversine(a, b) {
   const R = 6371000, r = x => x * Math.PI / 180;
   const dLat = r(b.lat - a.lat), dLng = r(b.lng - a.lng);
@@ -65,25 +90,51 @@ function bearing(a, b) {
   const r = x => x * Math.PI / 180;
   const y = Math.sin(r(b.lng - a.lng)) * Math.cos(r(b.lat));
   const x = Math.cos(r(a.lat)) * Math.sin(r(b.lat)) - Math.sin(r(a.lat)) * Math.cos(r(b.lat)) * Math.cos(r(b.lng - a.lng));
-  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360; // 0 = північ
+  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
 }
-// Зсуваємо точку випадково на 60–150 м, щоб ніхто не вирахував точну адресу.
+// Зсуваємо точку на 60–150 м, щоб ніхто не вирахував точне місце.
 function fuzz(lat, lng, seed) {
   const ang = seed.a * 2 * Math.PI, dist = 60 + seed.d * 90;
   return { lat: lat + (dist * Math.cos(ang)) / 111320, lng: lng + (dist * Math.sin(ang)) / (111320 * Math.cos(lat * Math.PI / 180)) };
 }
+const pub = u => ({ id: u.id, name: u.name, bio: u.bio, color: u.color, online: !!u.ws, offer: u.offer });
 
 function nearbyFor(me) {
   if (me.lat == null) return [];
   const out = [];
   for (const u of users.values()) {
-    if (u === me || u.lat == null || !u.ws || me.blocked.has(u.id) || u.blocked.has(me.id)) continue;
+    if (u === me || u.lat == null || !u.ws || blockedEither(me, u)) continue;
     const d = haversine(me, u);
     if (d > MAX_KM * 1000) continue;
-    out.push({ id: u.id, name: u.name, d: Math.max(50, Math.round(d / 50) * 50), a: Math.round(bearing(me, u) / 10) * 10, offer: u.offer });
+    out.push({ ...pub(u), d: Math.max(50, Math.round(d / 50) * 50), a: Math.round(bearing(me, u) / 10) * 10 });
   }
   return out.sort((x, y) => x.d - y.d);
 }
+// Друзі й запити: [{id, rel:'friend'|'in'|'out'}]
+function friendsOf(me) {
+  const out = new Map();
+  for (const r of q.fOf.all(me.id, me.id)) {
+    const other = r.a === me.id ? r.b : r.a;
+    if (!users.has(other)) continue;
+    if (r.status === 'ok') out.set(other, 'friend');
+    else if (!out.has(other)) out.set(other, r.a === me.id ? 'out' : 'in');
+  }
+  return [...out].map(([id, rel]) => ({ id, rel }));
+}
+// Усі, кого людина «знає»: друзі, запити, співрозмовники — щоб показати імена й онлайн
+function related(me) {
+  const ids = new Set(friendsOf(me).map(f => f.id));
+  for (const r of q.partners.all(me.id, me.id, me.id)) ids.add(r.p);
+  ids.delete(me.id);
+  return [...ids].filter(id => users.has(id));
+}
+function socialFor(me) {
+  const contacts = {};
+  for (const id of related(me)) { const u = users.get(id); contacts[id] = { ...pub(u), blocked: me.blocked.has(id) }; }
+  return { type: 'social', friends: friendsOf(me).filter(f => !me.blocked.has(f.id)), contacts };
+}
+const pushSocial = u => { if (u && u.ws) send(u.ws, socialFor(u)); };
+const pushSocialAround = u => { pushSocial(u); for (const id of related(u)) pushSocial(users.get(id)); };
 
 let pending = false;
 function broadcast() {
@@ -91,67 +142,114 @@ function broadcast() {
   setTimeout(() => { pending = false; for (const u of users.values()) if (u.ws) send(u.ws, { type: 'nearby', list: nearbyFor(u) }); }, 300);
 }
 
+// ---------- WebSocket
 wss.on('connection', ws => {
   let me = null;
   ws.on('message', raw => {
     let m; try { m = JSON.parse(raw); } catch { return; }
     if (m.type === 'hello') {
-      // Повернення за токеном
       if (m.token && byToken.has(m.token)) {
         me = byToken.get(m.token);
         if (me.ws && me.ws !== ws) try { me.ws.close(); } catch {}
-        me.ws = ws; clearTimeout(me.gone);
+        me.ws = ws;
       } else {
         const name = clean(m.name, 20), year = Number(m.year), now = new Date().getFullYear();
         if (name.length < 2) return send(ws, { type: 'error', text: 'Імʼя має бути хоча б з 2 літер' });
         if (!(year > 1900 && now - year >= 18)) return send(ws, { type: 'error', text: 'Сервіс тільки для повнолітніх (18+)' });
-        me = { id: crypto.randomUUID().slice(0, 8), token: crypto.randomBytes(16).toString('hex'), name, ws, lat: null, lng: null, offer: null, blocked: new Set(), msgTimes: [], seed: { a: Math.random(), d: Math.random() } };
+        me = { id: crypto.randomUUID().slice(0, 8), token: crypto.randomBytes(16).toString('hex'), name, bio: '', color: COLORS[Math.floor(Math.random() * COLORS.length)],
+          ws, lat: null, lng: null, offer: null, blocked: new Set(), msgTimes: [], seed: { a: Math.random(), d: Math.random() } };
         users.set(me.id, me); byToken.set(me.token, me); persist(me);
       }
-      const history = q.hist.all(me.id, me.id).reverse().map(r => ({ from: r.sender, to: r.receiver, text: r.text, at: r.at,
-        name: (users.get(r.sender === me.id ? r.receiver : r.sender) || {}).name || 'Хтось' }));
-      send(ws, { type: 'welcome', id: me.id, token: me.token, name: me.name, offer: me.offer, kinds: KINDS, history });
+      const history = q.hist.all(me.id, me.id).reverse().map(r => ({ id: r.id, from: r.sender, to: r.receiver, text: r.text, at: r.at, read: !!r.read }));
+      send(ws, { type: 'welcome', me: { ...pub(me), offer: me.offer }, token: me.token, kinds: KINDS, colors: COLORS, reasons: REASONS, history });
+      pushSocialAround(me);
       return broadcast();
     }
     if (!me) return;
-    if (m.type === 'loc') {
-      const lat = Number(m.lat), lng = Number(m.lng);
-      if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) return;
-      Object.assign(me, fuzz(lat, lng, me.seed));
-      return broadcast();
+    switch (m.type) {
+      case 'loc': {
+        const lat = Number(m.lat), lng = Number(m.lng);
+        if (!(Math.abs(lat) <= 90 && Math.abs(lng) <= 180)) return;
+        Object.assign(me, fuzz(lat, lng, me.seed));
+        return broadcast();
+      }
+      case 'offer': {
+        if (m.offer === null) me.offer = null;
+        else {
+          const k = KINDS.includes(m.k) ? m.k : 'Інше', v = Math.min(50, Math.max(0.05, Number(m.v) || 0));
+          me.offer = { k, v: Math.round(v * 100) / 100, t: clean(m.t, 120) };
+        }
+        persist(me); pushSocialAround(me); return broadcast();
+      }
+      case 'profile': {
+        me.bio = clean(m.bio, 200);
+        if (COLORS.includes(m.color)) me.color = m.color;
+        persist(me); send(ws, { type: 'me', me: { ...pub(me), offer: me.offer } });
+        pushSocialAround(me); return broadcast();
+      }
+      case 'msg': {
+        const to = users.get(m.to), text = clean(m.text, 1000);
+        if (!to || to === me || !text || blockedEither(me, to)) return;
+        const now = Date.now(); me.msgTimes = me.msgTimes.filter(t => now - t < 10000);
+        if (me.msgTimes.length >= 8) return send(ws, { type: 'error', text: 'Повільніше, не так часто' });
+        me.msgTimes.push(now);
+        const first = !q.partners.all(me.id, me.id, me.id).some(r => r.p === to.id);
+        const id = Number(q.msg.run(me.id, to.id, text, now).lastInsertRowid);
+        const payload = { type: 'msg', id, from: me.id, to: to.id, text, at: now, read: false };
+        send(to.ws, payload); send(ws, payload);
+        if (first) { pushSocial(me); pushSocial(to); }
+        return;
+      }
+      case 'read': {
+        const other = users.get(m.from); if (!other) return;
+        q.markRead.run(other.id, me.id);
+        return send(other.ws, { type: 'read', by: me.id });
+      }
+      case 'typing': {
+        const to = users.get(m.to); if (!to || blockedEither(me, to)) return;
+        return send(to.ws, { type: 'typing', from: me.id });
+      }
+      case 'friend': {
+        const o = users.get(m.id); if (!o || o === me) return;
+        if (m.action === 'add' || m.action === 'accept') {
+          if (blockedEither(me, o)) return;
+          const back = q.fGet.get(o.id, me.id);
+          if (back && (back.status === 'req' || back.status === 'ok')) { q.fSet.run(me.id, o.id, 'ok', Date.now()); q.fSet.run(o.id, me.id, 'ok', Date.now()); }
+          else if (m.action === 'add') q.fSet.run(me.id, o.id, 'req', Date.now());
+        } else if (m.action === 'remove') q.fDel.run(me.id, o.id, o.id, me.id);
+        pushSocial(me); pushSocial(o); return;
+      }
+      case 'block': {
+        const o = users.get(m.id); if (!o) return;
+        if (m.undo) me.blocked.delete(o.id); else { me.blocked.add(o.id); q.fDel.run(me.id, o.id, o.id, me.id); }
+        persist(me); pushSocial(me); pushSocial(o); return broadcast();
+      }
+      case 'report': {
+        const o = users.get(m.id); if (!o || o === me) return;
+        q.report.run(me.id, o.id, REASONS.includes(m.reason) ? m.reason : 'Інше', clean(m.note, 300), Date.now());
+        me.blocked.add(o.id); q.fDel.run(me.id, o.id, o.id, me.id); persist(me);
+        console.log('СКАРГА', me.id, '→', o.id, m.reason);
+        send(ws, { type: 'info', text: 'Скаргу надіслано. Цю людину заблоковано.' });
+        pushSocial(me); pushSocial(o); return broadcast();
+      }
+      case 'bye': { const u = me; me = null; return remove(u); }
     }
-    if (m.type === 'offer') {
-      if (m.offer === null) { me.offer = null; persist(me); return broadcast(); }
-      const k = KINDS.includes(m.k) ? m.k : 'Інше', v = Math.min(50, Math.max(0.05, Number(m.v) || 0));
-      me.offer = { k, v: Math.round(v * 100) / 100, t: clean(m.t, 120) };
-      persist(me);
-      return broadcast();
-    }
-    if (m.type === 'msg') {
-      const to = users.get(m.to), text = clean(m.text, 500);
-      if (!to || !text || to.blocked.has(me.id) || me.blocked.has(to.id)) return;
-      const now = Date.now(); me.msgTimes = me.msgTimes.filter(t => now - t < 10000);
-      if (me.msgTimes.length >= 8) return send(ws, { type: 'error', text: 'Повільніше, не так часто' });
-      me.msgTimes.push(now);
-      q.msg.run(me.id, to.id, text, now);
-      const payload = { type: 'msg', from: me.id, to: to.id, name: me.name, text, at: now };
-      send(to.ws, payload); send(ws, payload);
-      return;
-    }
-    if (m.type === 'block') { if (users.has(m.id)) { me.blocked.add(m.id); persist(me); broadcast(); } return; }
-    if (m.type === 'bye') { remove(me); me = null; }
   });
   ws.on('close', () => {
     if (!me || me.ws !== ws) return;
-    // Акаунт лишається в базі, а з радара людина зникає одразу; координати забуваємо.
-    me.ws = null; me.lat = me.lng = null; broadcast();
+    me.ws = null; me.lat = me.lng = null;   // координати забуваємо одразу
+    pushSocialAround(me); broadcast();
   });
 });
 
-// «Вийти» = видалити акаунт і всі його переписки
-function remove(u) { users.delete(u.id); byToken.delete(u.token); q.del.run(u.id); q.delMsgs.run(u.id, u.id); broadcast(); }
+// «Видалити акаунт» = акаунт, переписки, друзі
+function remove(u) {
+  const rel = related(u);
+  users.delete(u.id); byToken.delete(u.token);
+  q.del.run(u.id); q.delMsgs.run(u.id, u.id); q.delFriends.run(u.id, u.id);
+  for (const id of rel) pushSocial(users.get(id));
+  broadcast();
+}
 
-// Пінг, щоб Railway не рвав зʼєднання
 setInterval(() => { for (const c of wss.clients) try { c.ping(); } catch {} }, 25000);
-
 server.listen(PORT, () => console.log('Бадьоро слухає порт', PORT));
