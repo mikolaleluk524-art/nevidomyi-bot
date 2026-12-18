@@ -3398,6 +3398,35 @@ export async function publishCommands() {
 
 export function checkpoint() { db.exec("pragma wal_checkpoint(TRUNCATE)"); }
 
+// 🧹 Видалити тих, хто заблокував бота (за рішенням власника). Перед цим — свіжа копія бази.
+// Платежі, скарги, подарунки й пости на стіні лишаються (історія грошей і модерації).
+export async function purgeBlocked() {
+  const ids = q("select user_id from blocks where user_id not in (select id from admin)").map((r) => r.user_id);
+  if (!ids.length) return { deleted: 0 };
+  const dest = await backupDatabase();
+  const before = one("select count(*) as n from users where adult = 1 and banned = 0")?.n ?? 0;
+  const stmts = [
+    "delete from users where id = ?", "delete from blocks where user_id = ?", "delete from mute where user_id = ?", "delete from party_off where id = ?",
+    "delete from optout where id = ?", "delete from visits where user_id = ?", "delete from daily where user_id = ?", "delete from kdp_plays where user_id = ?",
+    "delete from flirt_last where user_id = ?", "delete from ai_usage where user_id = ?", "delete from like_notify where user_id = ?", "delete from photos where user_id = ?",
+    "delete from spins where user_id = ?", "delete from season_points where user_id = ?", "delete from usage where user_id = ?", "delete from quiz where user_id = ?",
+    "delete from card_opens where user_id = ?", "delete from santa where user_id = ?", "update santa set recipient_id = null where recipient_id = ?",
+    "delete from likes where from_id = ?1 or to_id = ?1", "delete from requests where from_id = ?1 or to_id = ?1", "delete from rate_tokens where from_id = ?1 or to_id = ?1",
+    "delete from quiz_match where owner_id = ?1 or friend_id = ?1", "delete from opinions where to_id = ?1 or from_id = ?1", "delete from friend_bonus where user_id = ?1 or friend_id = ?1",
+    "delete from confessions where to_id = ?",
+  ];
+  let deleted = 0;
+  db.exec("begin");
+  try {
+    for (const id of ids) {
+      for (const sql of stmts) { try { const r = run(sql, id); if (sql.startsWith("delete from users")) deleted += r.changes; } catch (err) { if (!/no such table/.test(err.message)) throw err; } }
+    }
+    db.exec("commit");
+  } catch (err) { db.exec("rollback"); throw err; }
+  const after = one("select count(*) as n from users where adult = 1 and banned = 0")?.n ?? 0;
+  console.info(`[bot] видалено заблокованих: ${deleted} (дорослих було ${before}, стало ${after}), копія: ${dest}`);
+  return { deleted, adultsBefore: before, adultsAfter: after, backup: dest };
+}
 export async function backupDatabase() {
   mkdirSync(backupDir(), { recursive: true });
   try { checkpoint(); } catch {}

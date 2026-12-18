@@ -8,7 +8,7 @@
 
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { DB_PATH, broadcastAll, broadcastStatus, createPromo, newsAudience } from "./src/bot.js";
+import { DB_PATH, broadcastAll, broadcastStatus, createPromo, newsAudience, purgeBlocked } from "./src/bot.js";
 import { gameEvents, setGameEvent } from "./game-server.js";
 import { aiEnabled, getSuggestions } from "./assistant.js";
 import { campaignLink, createCampaign, deleteCampaign, listCampaigns, outreachLetter, promoKit } from "./promo.js";
@@ -157,6 +157,11 @@ async function assistantRoute(req, res, path, url) {
     }
     const s = await getSuggestions(ctx, url.searchParams.get("refresh") === "1");
     return json(res, 200, { ai: aiEnabled(), source: s.source, at: s.at, items: s.items, audience: newsAudience(), events: gameEvents(), broadcast: broadcastStatus });
+  }
+  if (path === "/admin/purge-blocked" && req.method === "POST") {
+    const body = await readBody(req);
+    if (body.confirm !== "delete-blocked") return json(res, 400, { error: "confirm" });
+    return json(res, 200, await purgeBlocked());
   }
   if (path === "/admin/broadcast" && req.method === "GET") return json(res, 200, broadcastStatus);
   if (path === "/admin/broadcast" && req.method === "POST") {
