@@ -1,0 +1,2 @@
+{"name":"Бадьоро Адмін","short_name":"Адмінка","start_url":"/admin","scope":"/admin","display":"standalone","background_color":"#1d0710","theme_color":"#1d0710","lang":"uk",
+ "icons":[{"src":"/admin-192.png","sizes":"192x192","type":"image/png"},{"src":"/admin-512.png","sizes":"512x512","type":"image/png"}]}
