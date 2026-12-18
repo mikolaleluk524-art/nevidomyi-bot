@@ -22,7 +22,7 @@ const byToken = new Map();
 // --- База: SQLite-файл у DATA_DIR (на Railway це окремий диск). Місцезнаходження НЕ зберігаємо.
 const fs = require('fs');
 const { DatabaseSync } = require('node:sqlite');
-const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+const DATA_DIR = process.env.DATA_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH || path.join(__dirname, 'data');
 fs.mkdirSync(DATA_DIR, { recursive: true });
 const db = new DatabaseSync(path.join(DATA_DIR, 'charka.sqlite'));
 db.exec(`PRAGMA journal_mode=WAL;
