@@ -1,0 +1,24 @@
+plugins { id 'com.android.application' }
+def ks = new Properties()
+def ksf = rootProject.file('keys/signing.properties')
+if (ksf.exists()) ks.load(new FileInputStream(ksf))
+android {
+  namespace 'ua.badoro.app'
+  compileSdk 35
+  defaultConfig {
+    applicationId 'ua.badoro.app'
+    minSdk 21
+    targetSdk 35
+    versionCode 1
+    versionName '1.0'
+  }
+  signingConfigs {
+    release {
+      storeFile rootProject.file('keys/badoro-upload.jks')
+      storePassword ks['password']; keyAlias 'badoro'; keyPassword ks['password']
+    }
+  }
+  buildTypes { release { minifyEnabled false; signingConfig signingConfigs.release } }
+  compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+}
+dependencies { implementation 'com.google.androidbrowserhelper:androidbrowserhelper:2.5.0' }
