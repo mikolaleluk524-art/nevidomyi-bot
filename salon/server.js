@@ -1218,9 +1218,10 @@ async function tick() {
     if (minutes >= 9 * 60 && getSecret("visits_report_day") !== date) {
       setSecret("visits_report_day", date);
       const y = addDays(date, -1);
+      const since = one("SELECT MIN(day) d FROM visits").d;
       const c = (pg) => one("SELECT COUNT(*) n FROM visits WHERE page = ? AND day = ?", pg, y).n;
       const w = (pg) => one("SELECT COUNT(*) n FROM visits WHERE page = ? AND day >= ? AND day <= ?", pg, addDays(y, -6), y).n;
-      sendStudio(`👀 <b>Відвідування за вчора (${y.slice(8, 10)}.${y.slice(5, 7)})</b>\n\n💅 Сайт салону: <b>${c("salon")}</b> ${people(c("salon"))} · за 7 днів: ${w("salon")}\n💻 Сторінка «Зробимо сайт»: <b>${c("sait")}</b> ${people(c("sait"))} · за 7 днів: ${w("sait")}`).catch(() => {});
+      if (since && since <= y) sendStudio(`👀 <b>Відвідування за вчора (${y.slice(8, 10)}.${y.slice(5, 7)})</b>\n\n💅 Сайт салону: <b>${c("salon")}</b> ${people(c("salon"))} · за 7 днів: ${w("salon")}\n💻 Сторінка «Зробимо сайт»: <b>${c("sait")}</b> ${people(c("sait"))} · за 7 днів: ${w("sait")}`).catch(() => {});
     }
   }
   // Нові ціни з 1 січня 2027: +50 грн на основні послуги (френч і ремонт — доповнення — без змін)
