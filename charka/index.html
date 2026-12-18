@@ -119,11 +119,11 @@ let mine=null;try{mine=JSON.parse(localStorage.getItem('charka-mine'))}catch(e){
 const vis=()=>P.filter(p=>p.d<=rad&&(kind==='Усе'||p.k===kind)).sort((a,b)=>a.d-b.d);
 
 function radar(){
- const L=vis(),S=180;let h='<defs><radialGradient id="g"><stop offset="0" stop-color="#5a1b2e"/><stop offset="1" stop-color="#2b0a15"/></radialGradient><linearGradient id="sw" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffd23f" stop-opacity=".35"/><stop offset="1" stop-color="#ffd23f" stop-opacity="0"/></linearGradient></defs>';
+ const L=vis(),S=180,C=46,rr=f=>C+f*(S-C);let h='<defs><radialGradient id="g"><stop offset="0" stop-color="#5a1b2e"/><stop offset="1" stop-color="#2b0a15"/></radialGradient><linearGradient id="sw" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ffd23f" stop-opacity=".35"/><stop offset="1" stop-color="#ffd23f" stop-opacity="0"/></linearGradient></defs>';
  h+=`<circle r="${S+8}" fill="url(#g)" stroke="#6b2a3d" stroke-width="2"/>`;
- [.25,.5,.75,1].forEach(f=>{h+=`<circle r="${S*f}" fill="none" stroke="#6b2a3d" stroke-dasharray="3 5"/><text x="4" y="${-S*f+14}" fill="#d9aab6" font-size="11">${esc(dist(Math.round(rad*f)))}</text>`});
+ [.25,.5,.75,1].forEach(f=>{h+=`<circle r="${rr(f)}" fill="none" stroke="#6b2a3d" stroke-dasharray="3 5"/><text x="4" y="${-rr(f)+14}" fill="#d9aab6" font-size="11">${esc(dist(Math.round(rad*f)))}</text>`});
  h+=`<path class="sweep" d="M0 0 L${S} 0 A${S} ${S} 0 0 0 ${S*Math.cos(-.6)} ${S*Math.sin(-.6)} Z" fill="url(#sw)"/>`;
- L.forEach(p=>{const r=p.d/rad*S,x=r*Math.cos(p.a*Math.PI/180),y=r*Math.sin(p.a*Math.PI/180),s=7+Math.sqrt(p.v)*4,right=x<90;
+ L.forEach(p=>{const r=rr(p.d/rad),x=r*Math.cos(p.a*Math.PI/180),y=r*Math.sin(p.a*Math.PI/180),s=7+Math.sqrt(p.v)*4,right=x>=0;
   h+=`<g class="pin${sel===p?' on':''}" data-n="${esc(p.n)}" tabindex="0" role="button" aria-label="${esc(p.n)}, ${esc(dist(p.d))}, ${esc(p.k)} ${esc(vol(p.v))}">
   <ellipse cx="${x}" cy="${y+s+2}" rx="${s*.8}" ry="2.5" fill="#000" opacity=".35"/>
   <circle class="dot" cx="${x}" cy="${y}" r="${s}" fill="${K[p.k]}" stroke="#2b0a15" stroke-width="2"/>
