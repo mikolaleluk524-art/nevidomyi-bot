@@ -10,6 +10,11 @@ const MAX_KM = 5;                 // далі 5 км нікого не пока�
 const KINDS = ['Горілка', 'Пиво', 'Вино', 'Коньяк', 'Самогон', 'Інше'];
 
 const app = express();
+// Звʼязок сайту з Android-застосунком (без цього в застосунку зверху видно адресний рядок).
+// Відбитки: ключ завантаження + (додати пізніше) ключ підпису Google Play через змінну PLAY_SHA256.
+const FINGERPRINTS = ['9A:B4:1E:69:E3:E9:A5:74:DF:0B:7E:5A:B0:DC:13:0A:D9:ED:01:75:49:7C:C1:EB:2E:90:7E:39:3D:DD:90:19', ...String(process.env.PLAY_SHA256 || '').split(',').map(s => s.trim()).filter(Boolean)];
+app.get('/.well-known/assetlinks.json', (_, res) => res.json([{ relation: ['delegate_permission/common.handle_all_urls'],
+  target: { namespace: 'android_app', package_name: 'ua.badoro.app', sha256_cert_fingerprints: FINGERPRINTS } }]));
 app.use(express.static(path.join(__dirname, 'public')));
 app.get('/health', (_, res) => res.json({ ok: true, online: users.size }));
 const server = http.createServer(app);
