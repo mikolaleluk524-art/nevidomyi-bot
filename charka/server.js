@@ -1,4 +1,4 @@
-// Чарка поруч — сервер: роздає сторінку, тримає WebSocket, рахує хто поруч, пересилає повідомлення.
+// Бадьоро — сервер: роздає сторінку, тримає WebSocket, рахує хто поруч, пересилає повідомлення.
 const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
@@ -149,4 +149,4 @@ function remove(u) { users.delete(u.id); byToken.delete(u.token); q.del.run(u.id
 // Пінг, щоб Railway не рвав зʼєднання
 setInterval(() => { for (const c of wss.clients) try { c.ping(); } catch {} }, 25000);
 
-server.listen(PORT, () => console.log('Чарка поруч слухає порт', PORT));
+server.listen(PORT, () => console.log('Бадьоро слухає порт', PORT));
