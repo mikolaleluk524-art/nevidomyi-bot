@@ -26,6 +26,8 @@ CREATE TABLE IF NOT EXISTS reports(id INTEGER PRIMARY KEY AUTOINCREMENT, reporte
 const cols = (t) => db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
 if (!cols('users').includes('bio')) db.exec("ALTER TABLE users ADD COLUMN bio TEXT DEFAULT ''");
 if (!cols('users').includes('color')) db.exec("ALTER TABLE users ADD COLUMN color TEXT DEFAULT ''");
+if (!cols('users').includes('banned')) db.exec('ALTER TABLE users ADD COLUMN banned INTEGER DEFAULT 0');
+if (!cols('users').includes('last_seen')) db.exec('ALTER TABLE users ADD COLUMN last_seen INTEGER DEFAULT 0');
 if (!cols('msgs').includes('read')) db.exec('ALTER TABLE msgs ADD COLUMN read INTEGER DEFAULT 0');
 
 const q = {
@@ -44,6 +46,11 @@ const q = {
   fSet: db.prepare('INSERT INTO friends(a,b,status,at) VALUES(?,?,?,?) ON CONFLICT(a,b) DO UPDATE SET status=excluded.status'),
   fDel: db.prepare('DELETE FROM friends WHERE (a=? AND b=?) OR (a=? AND b=?)'),
   fOf: db.prepare('SELECT a,b,status FROM friends WHERE a=? OR b=?'),
+  setBan: db.prepare('UPDATE users SET banned=? WHERE id=?'),
+  seen: db.prepare('UPDATE users SET last_seen=? WHERE id=?'),
+  stats: db.prepare('SELECT (SELECT COUNT(*) FROM msgs) AS msgs, (SELECT COUNT(*) FROM msgs WHERE at>?) AS msgsDay, (SELECT COUNT(*) FROM reports) AS reports'),
+  msgCount: db.prepare('SELECT sender AS id, COUNT(*) AS n FROM msgs GROUP BY sender'),
+  fCount: db.prepare("SELECT a AS id, COUNT(*) AS n FROM friends WHERE status='ok' GROUP BY a"),
   report: db.prepare('INSERT INTO reports(reporter,target,reason,note,at) VALUES(?,?,?,?,?)'),
   reports: db.prepare('SELECT r.id, r.reason, r.note, r.at, r.target, t.name AS tname, r.reporter, f.name AS rname FROM reports r LEFT JOIN users t ON t.id=r.target LEFT JOIN users f ON f.id=r.reporter ORDER BY r.id DESC LIMIT 200'),
 };
@@ -54,7 +61,7 @@ const byToken = new Map();
 const persist = u => q.save.run(u.id, u.token, u.name, u.offer ? JSON.stringify(u.offer) : null, JSON.stringify([...u.blocked]), Date.now(), u.bio || '', u.color || '');
 for (const r of db.prepare('SELECT * FROM users').all()) {
   const u = { id: r.id, token: r.token, name: r.name, bio: r.bio || '', color: r.color || COLORS[0], ws: null, lat: null, lng: null,
-    offer: r.offer ? JSON.parse(r.offer) : null, blocked: new Set(JSON.parse(r.blocked || '[]')), msgTimes: [], seed: { a: Math.random(), d: Math.random() } };
+    offer: r.offer ? JSON.parse(r.offer) : null, blocked: new Set(JSON.parse(r.blocked || '[]')), msgTimes: [], seed: { a: Math.random(), d: Math.random() }, banned: !!r.banned, created: r.created, lastSeen: r.last_seen || 0 };
   users.set(u.id, u); byToken.set(u.token, u);
 }
 const prune = () => q.prune.run(Date.now() - 30 * 864e5);   // переписки старші 30 днів видаляються
@@ -68,11 +75,35 @@ app.get('/.well-known/assetlinks.json', (_, res) => res.json([{ relation: ['dele
   target: { namespace: 'android_app', package_name: 'ua.badoro.app', sha256_cert_fingerprints: FINGERPRINTS } }]));
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 app.get('/health', (_, res) => res.json({ ok: true, users: users.size, online: [...users.values()].filter(u => u.ws).length }));
-// Скарги для модерації: /admin/reports?key=ADMIN_KEY (змінна ADMIN_KEY на Railway)
-app.get('/admin/reports', (req, res) => {
-  if (!process.env.ADMIN_KEY || req.query.key !== process.env.ADMIN_KEY) return res.status(403).send('Немає доступу');
-  res.json(q.reports.all());
+// ---------- Адмінка: /admin (пароль = змінна ADMIN_KEY на Railway)
+const adminOk = req => process.env.ADMIN_KEY && (req.get('x-admin-key') === process.env.ADMIN_KEY || req.query.key === process.env.ADMIN_KEY);
+app.use('/admin/api', express.json(), (req, res, next) => adminOk(req) ? next() : res.status(403).json({ error: 'Невірний пароль' }));
+app.get('/admin/api/stats', (_, res) => {
+  const all = [...users.values()], day = Date.now() - 864e5, st = q.stats.get(day);
+  res.json({ users: all.length, online: all.filter(u => u.ws).length, onRadar: all.filter(u => u.ws && u.lat != null).length,
+    newDay: all.filter(u => (u.created || 0) > day).length, activeDay: all.filter(u => u.ws || u.lastSeen > day).length,
+    banned: all.filter(u => u.banned).length, offers: all.filter(u => u.offer).length, msgs: st.msgs, msgsDay: st.msgsDay, reports: st.reports });
 });
+app.get('/admin/api/users', (_, res) => {
+  const mc = Object.fromEntries(q.msgCount.all().map(r => [r.id, r.n])), fc = Object.fromEntries(q.fCount.all().map(r => [r.id, r.n]));
+  const rc = {}; for (const r of q.reports.all()) rc[r.target] = (rc[r.target] || 0) + 1;
+  res.json([...users.values()].map(u => ({ id: u.id, name: u.name, bio: u.bio, color: u.color, offer: u.offer, online: !!u.ws, onRadar: !!(u.ws && u.lat != null),
+    banned: !!u.banned, created: u.created || 0, lastSeen: u.ws ? Date.now() : u.lastSeen || 0, msgs: mc[u.id] || 0, friends: fc[u.id] || 0, reports: rc[u.id] || 0 }))
+    .sort((a, b) => b.online - a.online || b.lastSeen - a.lastSeen));
+});
+app.get('/admin/api/reports', (_, res) => res.json(q.reports.all()));
+app.post('/admin/api/ban', (req, res) => {
+  const u = users.get(String(req.body.id)); if (!u) return res.status(404).json({ error: 'Немає такого' });
+  u.banned = !!req.body.ban; q.setBan.run(u.banned ? 1 : 0, u.id);
+  if (u.banned && u.ws) { send(u.ws, { type: 'banned' }); try { u.ws.close(); } catch {} }
+  console.log('АДМІН', u.banned ? 'бан' : 'розбан', u.id); broadcast(); res.json({ ok: true });
+});
+app.post('/admin/api/delete', (req, res) => {
+  const u = users.get(String(req.body.id)); if (!u) return res.status(404).json({ error: 'Немає такого' });
+  if (u.ws) { send(u.ws, { type: 'banned' }); try { u.ws.close(); } catch {} }
+  console.log('АДМІН видалив', u.id); remove(u); res.json({ ok: true });
+});
+app.get('/admin', (_, res) => res.sendFile(path.join(__dirname, 'admin.html')));
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, maxPayload: 4096 });
 
@@ -103,7 +134,7 @@ function nearbyFor(me) {
   if (me.lat == null) return [];
   const out = [];
   for (const u of users.values()) {
-    if (u === me || u.lat == null || !u.ws || blockedEither(me, u)) continue;
+    if (u === me || u.lat == null || !u.ws || u.banned || blockedEither(me, u)) continue;
     const d = haversine(me, u);
     if (d > MAX_KM * 1000) continue;
     out.push({ ...pub(u), d: Math.max(50, Math.round(d / 50) * 50), a: Math.round(bearing(me, u) / 10) * 10 });
@@ -150,6 +181,7 @@ wss.on('connection', ws => {
     if (m.type === 'hello') {
       if (m.token && byToken.has(m.token)) {
         me = byToken.get(m.token);
+        if (me.banned) { send(ws, { type: 'banned' }); me = null; return ws.close(); }
         if (me.ws && me.ws !== ws) try { me.ws.close(); } catch {}
         me.ws = ws;
       } else {
@@ -157,7 +189,7 @@ wss.on('connection', ws => {
         if (name.length < 2) return send(ws, { type: 'error', text: 'Імʼя має бути хоча б з 2 літер' });
         if (!(year > 1900 && now - year >= 18)) return send(ws, { type: 'error', text: 'Сервіс тільки для повнолітніх (18+)' });
         me = { id: crypto.randomUUID().slice(0, 8), token: crypto.randomBytes(16).toString('hex'), name, bio: '', color: COLORS[Math.floor(Math.random() * COLORS.length)],
-          ws, lat: null, lng: null, offer: null, blocked: new Set(), msgTimes: [], seed: { a: Math.random(), d: Math.random() } };
+          ws, lat: null, lng: null, offer: null, blocked: new Set(), msgTimes: [], seed: { a: Math.random(), d: Math.random() }, created: Date.now(), lastSeen: Date.now() };
         users.set(me.id, me); byToken.set(me.token, me); persist(me);
       }
       const history = q.hist.all(me.id, me.id).reverse().map(r => ({ id: r.id, from: r.sender, to: r.receiver, text: r.text, at: r.at, read: !!r.read }));
@@ -238,6 +270,7 @@ wss.on('connection', ws => {
   ws.on('close', () => {
     if (!me || me.ws !== ws) return;
     me.ws = null; me.lat = me.lng = null;   // координати забуваємо одразу
+    me.lastSeen = Date.now(); q.seen.run(me.lastSeen, me.id);
     pushSocialAround(me); broadcast();
   });
 });

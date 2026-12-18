@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Бадьоро — адмінка</title>
+<link href="https://fonts.googleapis.com/css2?family=Russo+One&family=Rubik:wght@400;500;700&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:dark;--bg:#1d0710;--bg2:#2b0a15;--card:#3d1220;--ink:#fbeef0;--mute:#d9aab6;--line:#6b2a3d;--acc:#ffd23f;--bad:#ff8fa8;--ok:#9fe3b0}
+*{box-sizing:border-box;min-width:0}
+html,body{background:var(--bg);color:var(--ink);margin:0}
+body{font:15px/1.5 Rubik,system-ui,sans-serif;padding:16px max(16px,env(safe-area-inset-left,0px)) 40px}
+[hidden]{display:none!important}
+.wrap{max-width:1200px;margin:0 auto}
+h1{font:400 30px/1 "Russo One",sans-serif;margin:0}
+h2{font:700 19px Rubik,sans-serif;margin:24px 0 10px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.note{color:var(--mute);font-size:13px}
+.stats{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px}
+.stats div{background:var(--card);border-radius:12px;padding:12px}
+.stats b{display:block;font:400 28px/1 "Russo One",sans-serif;color:var(--acc)}
+.stats span{color:var(--mute);font-size:13px}
+input,select{font:16px Rubik,sans-serif;min-height:44px;padding:8px 12px;border-radius:12px;border:2px solid var(--line);background:var(--bg2);color:var(--ink)}
+.btn{font:700 14px Rubik,sans-serif;min-height:36px;padding:6px 12px;border-radius:10px;border:0;background:var(--acc);color:#2b0a15;cursor:pointer}
+.ghost{background:transparent;color:var(--ink);border:2px solid var(--line)}
+.bad{background:transparent;color:var(--bad);border:2px solid var(--line)}
+.tools{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:10px}
+.tools input{flex:1 1 200px}
+.tbl{overflow-x:auto;background:var(--card);border-radius:12px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:10px;text-align:left;border-bottom:1px solid var(--line);vertical-align:top}
+th{color:var(--mute);font-weight:500;font-size:13px}
+.av{display:inline-grid;place-items:center;width:30px;height:30px;border-radius:50%;color:#2b0a15;font-weight:700;margin-right:8px;vertical-align:middle}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--ok);margin-right:6px}
+.tag{display:inline-block;border-radius:8px;padding:0 6px;font-size:12px;background:var(--line)}
+.tag.b{background:var(--bad);color:#2b0a15}
+.tag.r{background:var(--acc);color:#2b0a15}
+#login{max-width:380px;margin:60px auto;display:grid;gap:12px}
+#err{color:var(--bad)}
+@media(max-width:700px){thead{display:none}tr{display:grid;padding:10px 0;border-bottom:1px solid var(--line)}td{border:0;padding:3px 12px}td[data-l]::before{content:attr(data-l)': ';color:var(--mute)}}
+</style>
+</head>
+<body><div class="wrap">
+<form id="login"><h1>Бадьоро</h1><p class="note">Адмінка. Введи пароль (змінна ADMIN_KEY на Railway).</p><input type="password" id="key" autocomplete="current-password"><div id="err"></div><button class="btn" style="min-height:44px">Увійти</button></form>
+<div id="app" hidden>
+<header><div><h1>Адмінка</h1><span class="note" id="upd"></span></div><button class="btn ghost" id="out">Вийти</button></header>
+<div class="stats" id="stats"></div>
+<h2>Скарги</h2><div class="tbl"><table><thead><tr><th>Коли</th><th>На кого</th><th>Від кого</th><th>Причина</th><th></th></tr></thead><tbody id="reps"></tbody></table></div>
+<h2>Люди</h2>
+<div class="tools"><input id="q" placeholder="Пошук за імʼям або id"><select id="f"><option value="all">Усі</option><option value="online">Онлайн</option><option value="reported">Зі скаргами</option><option value="banned">Заблоковані</option><option value="new">Нові за добу</option></select></div>
+<div class="tbl"><table><thead><tr><th>Людина</th><th>Статус</th><th>Оголошення</th><th>Повідомл.</th><th>Друзі</th><th>Реєстрація</th><th>Був</th><th></th></tr></thead><tbody id="users"></tbody></table></div>
+<p class="note">Точне місцезнаходження ніде не зберігається. Переписки адмінці не показуються — так обіцяно в політиці конфіденційності.</p>
+</div>
+</div>
+<script>
+{
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const ago=t=>{if(!t)return'—';const s=(Date.now()-t)/1000;if(s<60)return'щойно';if(s<3600)return Math.round(s/60)+' хв тому';if(s<86400)return Math.round(s/3600)+' год тому';return Math.round(s/86400)+' дн тому'};
+const date=t=>t?new Date(t).toLocaleString('uk-UA',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'—';
+const vol=v=>v<1?Math.round(v*1000)+' мл':String(+(+v).toFixed(2)).replace('.',',')+' л';
+let key='';try{key=localStorage.getItem('badoro-admin')||''}catch(e){}
+let users=[];
+async function api(p,body){const r=await fetch('/admin/api/'+p,{method:body?'POST':'GET',headers:{'x-admin-key':key,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});if(r.status===403)throw new Error('Невірний пароль');return r.json()}
+async function load(){
+ try{
+  const [st,us,rp]=await Promise.all([api('stats'),api('users'),api('reports')]);users=us;
+  $('#login').hidden=true;$('#app').hidden=false;
+  const S=[['Усього людей',st.users],['Онлайн зараз',st.online],['На радарі',st.onRadar],['Нових за добу',st.newDay],['Активних за добу',st.activeDay],['Повідомлень за добу',st.msgsDay],['Повідомлень усього',st.msgs],['Оголошень',st.offers],['Скарг',st.reports],['Заблоковано',st.banned]];
+  $('#stats').innerHTML=S.map(([l,v])=>`<div><b>${v}</b><span>${l}</span></div>`).join('');
+  $('#reps').innerHTML=rp.length?rp.slice(0,50).map(r=>{const u=users.find(x=>x.id===r.target);return`<tr><td data-l="Коли">${esc(date(r.at))}</td><td data-l="На кого"><b>${esc(r.tname||'видалений')}</b> <span class="note">${esc(r.target)}</span></td><td data-l="Від кого">${esc(r.rname||'видалений')}</td><td data-l="Причина">${esc(r.reason)}${r.note?'<br><span class="note">'+esc(r.note)+'</span>':''}</td><td>${u?(u.banned?'<span class="tag b">заблоковано</span>':`<button class="btn bad" data-ban="${esc(u.id)}">Заблокувати</button>`):''}</td></tr>`}).join(''):'<tr><td colspan="5" class="note">Скарг немає</td></tr>';
+  renderUsers();$('#upd').textContent='Оновлено '+new Date().toLocaleTimeString('uk-UA');
+ }catch(e){$('#login').hidden=false;$('#app').hidden=true;$('#err').textContent=key?e.message:''}
+}
+function renderUsers(){
+ const q=$('#q').value.trim().toLowerCase(),f=$('#f').value,day=Date.now()-864e5;
+ const L=users.filter(u=>(!q||u.name.toLowerCase().includes(q)||u.id.includes(q))&&(f==='all'||(f==='online'&&u.online)||(f==='reported'&&u.reports)||(f==='banned'&&u.banned)||(f==='new'&&u.created>day)));
+ $('#users').innerHTML=L.length?L.map(u=>`<tr>
+  <td data-l="Людина"><span class="av" style="background:${esc(u.color||'#8a6a74')}">${esc(u.name.slice(0,1).toUpperCase())}</span><b>${esc(u.name)}</b> <span class="note">${esc(u.id)}</span>${u.bio?'<br><span class="note">'+esc(u.bio)+'</span>':''}</td>
+  <td data-l="Статус">${u.online?'<span class="dot"></span>онлайн':'—'}${u.onRadar?' · на радарі':''} ${u.reports?`<span class="tag r">${u.reports} скарг</span>`:''} ${u.banned?'<span class="tag b">бан</span>':''}</td>
+  <td data-l="Оголошення">${u.offer?esc(u.offer.k+' · '+vol(u.offer.v))+(u.offer.t?'<br><span class="note">'+esc(u.offer.t)+'</span>':''):'—'}</td>
+  <td data-l="Повідомлень">${u.msgs}</td><td data-l="Друзів">${u.friends}</td>
+  <td data-l="Реєстрація">${esc(date(u.created))}</td><td data-l="Був">${u.online?'зараз':esc(ago(u.lastSeen))}</td>
+  <td>${u.banned?`<button class="btn ghost" data-unban="${esc(u.id)}">Розблокувати</button>`:`<button class="btn bad" data-ban="${esc(u.id)}">Заблокувати</button>`} <button class="btn bad" data-del="${esc(u.id)}">Видалити</button></td></tr>`).join('')
+  :'<tr><td colspan="8" class="note">Нікого</td></tr>';
+}
+document.addEventListener('click',async e=>{
+ const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+ if(d.ban||d.del){if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Точно?';return}}
+ if(d.ban)await api('ban',{id:d.ban,ban:true});else if(d.unban)await api('ban',{id:d.unban,ban:false});else if(d.del)await api('delete',{id:d.del});else return;
+ load();
+});
+$('#login').onsubmit=e=>{e.preventDefault();key=$('#key').value;try{localStorage.setItem('badoro-admin',key)}catch(e){}load()};
+$('#out').onclick=()=>{key='';try{localStorage.removeItem('badoro-admin')}catch(e){}$('#app').hidden=true;$('#login').hidden=false};
+$('#q').oninput=renderUsers;$('#f').onchange=renderUsers;
+if(key)load();setInterval(()=>{if(key&&!$('#app').hidden)load()},10000);
+}
+</script>
+</body>
+</html>

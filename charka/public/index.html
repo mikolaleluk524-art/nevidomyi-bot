@@ -209,6 +209,7 @@ function connect(){
  ws.onmessage=e=>{const m=JSON.parse(e.data);
   if(m.type==='error'){if(!me){$('#err').textContent=m.text;$('#join').hidden=false;$('#status').textContent=''}else toast(m.text);return}
   if(m.type==='info'){toast(m.text);return}
+  if(m.type==='banned'){saved={};store.set(saved);me=null;$('#app').hidden=true;$('#nav').hidden=true;$('#chatView').hidden=true;$('#join').hidden=true;$('#status').textContent='';document.querySelector('main').insertAdjacentHTML('beforebegin','<div class="pad"><div class="wrap card" style="margin-top:24px"><h2>Акаунт заблоковано</h2><p class="note">Адміністратор заблокував цей акаунт за порушення <a href="/rules">правил</a>.</p></div></div>');return}
   if(m.type==='welcome'){me=m.me;saved.token=m.token;store.set(saved);kinds=m.kinds;colors=m.colors;reasons=m.reasons;msgs=m.history;
    $('#join').hidden=true;$('#app').hidden=false;$('#nav').hidden=false;$('#status').textContent='';
    $('#adK').innerHTML=kinds.map(k=>`<option>${esc(k)}</option>`).join('');
