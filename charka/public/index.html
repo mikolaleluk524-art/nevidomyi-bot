@@ -110,7 +110,7 @@ input[type=text],input[type=number],select{font:16px Rubik,sans-serif;min-height
 <button class="btn">Опублікувати</button>
 </form>
 <div id="myAd"></div>
-<p class="note">Тільки 18+. Пий з головою, не сідай за кермо, зустрічайся в людних місцях. <a href="#" id="out" style="color:var(--mute)">Вийти</a></p>
+<p class="note">Тільки 18+. Пий з головою, не сідай за кермо, зустрічайся в людних місцях. <a href="#" id="out" style="color:var(--mute)">Видалити акаунт і переписки</a></p>
 </div></section>
 </div>
 
@@ -122,7 +122,7 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const vol=v=>v<1?Math.round(v*1000)+' мл':String(+(+v).toFixed(2)).replace('.',',')+' л';
 const dist=d=>d<1000?d+' м':String(+(d/1000).toFixed(1)).replace('.',',')+' км';
 const store={get(){try{return JSON.parse(localStorage.getItem('charka')||'{}')}catch(e){return{}}},set(o){try{localStorage.setItem('charka',JSON.stringify(o))}catch(e){}}};
-let saved=store.get(),ws=null,me=null,kinds=Object.keys(COL),people=[],kind='Усе',rad=2000,sel=null,hasLoc=false,watch=null;
+let lastPos=null,saved=store.get(),ws=null,me=null,kinds=Object.keys(COL),people=[],kind='Усе',rad=2000,sel=null,hasLoc=false,watch=null;
 const chats={},unread={};
 
 function connect(){
@@ -131,7 +131,9 @@ function connect(){
  ws.onmessage=e=>{const m=JSON.parse(e.data);
   if(m.type==='error'){$('#err').textContent=m.text;$('#status').textContent=me?m.text:'';if(!me){$('#join').hidden=false}return}
   if(m.type==='welcome'){me=m;saved.token=m.token;store.set(saved);kinds=m.kinds;$('#join').hidden=true;$('#app').hidden=false;$('#stats').hidden=false;
-   $('#adK').innerHTML=kinds.map(k=>`<option>${esc(k)}</option>`).join('');startGeo();showMine();draw();return}
+   $('#adK').innerHTML=kinds.map(k=>`<option>${esc(k)}</option>`).join('');
+   for(const k in chats)delete chats[k];for(const h of m.history||[]){const o=h.from===me.id?h.to:h.from;(chats[o]=chats[o]||[]).push({t:h.text,me:h.from===me.id})}
+   if(sel)msgs();if(lastPos)send({type:'loc',...lastPos});startGeo();showMine();draw();return}
   if(m.type==='nearby'){people=m.list;if(sel)sel=people.find(p=>p.id===sel.id)||sel;draw();return}
   if(m.type==='msg'){const other=m.from===me.id?m.to:m.from;(chats[other]=chats[other]||[]).push({t:m.text,me:m.from===me.id});
    if(!sel||sel.id!==other){if(m.from!==me.id)unread[other]=(unread[other]||0)+1;draw()}else msgs();}
@@ -143,7 +145,7 @@ function startGeo(){
  if(watch!==null)return;
  if(!navigator.geolocation){$('#status').textContent='Цей браузер не дає геолокацію.';return}
  $('#status').textContent='Визначаю, де ти...';
- watch=navigator.geolocation.watchPosition(p=>{hasLoc=true;$('#status').textContent='';send({type:'loc',lat:p.coords.latitude,lng:p.coords.longitude});draw()},
+ watch=navigator.geolocation.watchPosition(p=>{hasLoc=true;$('#status').textContent='';lastPos={lat:p.coords.latitude,lng:p.coords.longitude};send({type:'loc',...lastPos});draw()},
   e=>{$('#status').textContent='Без геолокації не видно, хто поруч. Дозволь доступ до місцезнаходження в налаштуваннях браузера й онови сторінку.'},
   {enableHighAccuracy:false,maximumAge:60000,timeout:20000});
 }

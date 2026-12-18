@@ -19,6 +19,34 @@ const wss = new WebSocketServer({ server, maxPayload: 4096 });
 const users = new Map();
 const byToken = new Map();
 
+// --- База: SQLite-файл у DATA_DIR (на Railway це окремий диск). Місцезнаходження НЕ зберігаємо.
+const fs = require('fs');
+const { DatabaseSync } = require('node:sqlite');
+const DATA_DIR = process.env.DATA_DIR || path.join(__dirname, 'data');
+fs.mkdirSync(DATA_DIR, { recursive: true });
+const db = new DatabaseSync(path.join(DATA_DIR, 'charka.sqlite'));
+db.exec(`PRAGMA journal_mode=WAL;
+CREATE TABLE IF NOT EXISTS users(id TEXT PRIMARY KEY, token TEXT UNIQUE, name TEXT, offer TEXT, blocked TEXT, created INTEGER);
+CREATE TABLE IF NOT EXISTS msgs(id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, receiver TEXT, text TEXT, at INTEGER);
+CREATE INDEX IF NOT EXISTS msgs_s ON msgs(sender); CREATE INDEX IF NOT EXISTS msgs_r ON msgs(receiver);`);
+const q = {
+  save: db.prepare('INSERT INTO users(id,token,name,offer,blocked,created) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, offer=excluded.offer, blocked=excluded.blocked'),
+  del: db.prepare('DELETE FROM users WHERE id=?'),
+  delMsgs: db.prepare('DELETE FROM msgs WHERE sender=? OR receiver=?'),
+  msg: db.prepare('INSERT INTO msgs(sender,receiver,text,at) VALUES(?,?,?,?)'),
+  hist: db.prepare('SELECT sender,receiver,text,at FROM msgs WHERE sender=? OR receiver=? ORDER BY id DESC LIMIT 300'),
+  prune: db.prepare('DELETE FROM msgs WHERE at < ?'),
+};
+const persist = u => q.save.run(u.id, u.token, u.name, u.offer ? JSON.stringify(u.offer) : null, JSON.stringify([...u.blocked]), Date.now());
+for (const r of db.prepare('SELECT * FROM users').all()) {
+  const u = { id: r.id, token: r.token, name: r.name, ws: null, lat: null, lng: null, offer: r.offer ? JSON.parse(r.offer) : null,
+    blocked: new Set(JSON.parse(r.blocked || '[]')), msgTimes: [], seed: { a: Math.random(), d: Math.random() } };
+  users.set(u.id, u); byToken.set(u.token, u);
+}
+// Переписки старші за 30 днів видаляємо
+const prune = () => q.prune.run(Date.now() - 30 * 864e5);
+prune(); setInterval(prune, 6 * 3600e3);
+
 const clean = (s, n) => String(s ?? '').replace(/[\u0000-\u001f]/g, ' ').trim().slice(0, n);
 const send = (ws, o) => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(o)); };
 
@@ -73,9 +101,11 @@ wss.on('connection', ws => {
         if (name.length < 2) return send(ws, { type: 'error', text: 'Імʼя має бути хоча б з 2 літер' });
         if (!(year > 1900 && now - year >= 18)) return send(ws, { type: 'error', text: 'Сервіс тільки для повнолітніх (18+)' });
         me = { id: crypto.randomUUID().slice(0, 8), token: crypto.randomBytes(16).toString('hex'), name, ws, lat: null, lng: null, offer: null, blocked: new Set(), msgTimes: [], seed: { a: Math.random(), d: Math.random() } };
-        users.set(me.id, me); byToken.set(me.token, me);
+        users.set(me.id, me); byToken.set(me.token, me); persist(me);
       }
-      send(ws, { type: 'welcome', id: me.id, token: me.token, name: me.name, offer: me.offer, kinds: KINDS });
+      const history = q.hist.all(me.id, me.id).reverse().map(r => ({ from: r.sender, to: r.receiver, text: r.text, at: r.at,
+        name: (users.get(r.sender === me.id ? r.receiver : r.sender) || {}).name || 'Хтось' }));
+      send(ws, { type: 'welcome', id: me.id, token: me.token, name: me.name, offer: me.offer, kinds: KINDS, history });
       return broadcast();
     }
     if (!me) return;
@@ -86,9 +116,10 @@ wss.on('connection', ws => {
       return broadcast();
     }
     if (m.type === 'offer') {
-      if (m.offer === null) { me.offer = null; return broadcast(); }
+      if (m.offer === null) { me.offer = null; persist(me); return broadcast(); }
       const k = KINDS.includes(m.k) ? m.k : 'Інше', v = Math.min(50, Math.max(0.05, Number(m.v) || 0));
       me.offer = { k, v: Math.round(v * 100) / 100, t: clean(m.t, 120) };
+      persist(me);
       return broadcast();
     }
     if (m.type === 'msg') {
@@ -97,21 +128,23 @@ wss.on('connection', ws => {
       const now = Date.now(); me.msgTimes = me.msgTimes.filter(t => now - t < 10000);
       if (me.msgTimes.length >= 8) return send(ws, { type: 'error', text: 'Повільніше, не так часто' });
       me.msgTimes.push(now);
+      q.msg.run(me.id, to.id, text, now);
       const payload = { type: 'msg', from: me.id, to: to.id, name: me.name, text, at: now };
       send(to.ws, payload); send(ws, payload);
       return;
     }
-    if (m.type === 'block') { if (users.has(m.id)) { me.blocked.add(m.id); broadcast(); } return; }
+    if (m.type === 'block') { if (users.has(m.id)) { me.blocked.add(m.id); persist(me); broadcast(); } return; }
     if (m.type === 'bye') { remove(me); me = null; }
   });
   ws.on('close', () => {
     if (!me || me.ws !== ws) return;
-    me.ws = null; broadcast();
-    me.gone = setTimeout(() => remove(me), 10 * 60 * 1000); // 10 хв на повернення
+    // Акаунт лишається в базі, а з радара людина зникає одразу; координати забуваємо.
+    me.ws = null; me.lat = me.lng = null; broadcast();
   });
 });
 
-function remove(u) { clearTimeout(u.gone); users.delete(u.id); byToken.delete(u.token); broadcast(); }
+// «Вийти» = видалити акаунт і всі його переписки
+function remove(u) { users.delete(u.id); byToken.delete(u.token); q.del.run(u.id); q.delMsgs.run(u.id, u.id); broadcast(); }
 
 // Пінг, щоб Railway не рвав зʼєднання
 setInterval(() => { for (const c of wss.clients) try { c.ping(); } catch {} }, 25000);
