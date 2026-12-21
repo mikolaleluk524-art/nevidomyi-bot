@@ -8,14 +8,34 @@ import { addDays, hm, humanDate, kyivNow } from "./time.js";
 const token = () => process.env.TG_BOT_TOKEN?.trim();
 export const telegramOn = () => Boolean(token());
 
+// Зв'язок Railway → Telegram іноді на мить зникає («fetch failed», 502). Повідомлення не губимо:
+// до 4 спроб з паузою 2 → 6 → 15 с (getUpdates не повторюємо — він і так крутиться в циклі).
 async function tg(method, body, isForm = false) {
-  const res = await fetch(`https://api.telegram.org/bot${token()}/${method}`, {
-    method: "POST",
-    ...(isForm ? { body } : { headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!data.ok) throw new Error(`tg ${method}: ${data.description || res.status}`);
-  return data.result;
+  const waits = method === "getUpdates" ? [] : [2000, 6000, 15000];
+  for (let attempt = 0; ; attempt++) {
+    let res, data;
+    try {
+      res = await fetch(`https://api.telegram.org/bot${token()}/${method}`, {
+        method: "POST",
+        ...(isForm ? { body } : { headers: { "content-type": "application/json" }, body: JSON.stringify(body || {}) }),
+        signal: AbortSignal.timeout(method === "getUpdates" ? 60_000 : 30_000),
+      });
+      data = await res.json().catch(() => ({}));
+    } catch (e) {
+      if (attempt < waits.length) {
+        await new Promise((r) => setTimeout(r, waits[attempt]));
+        continue;
+      }
+      throw new Error(`tg ${method}: ${e.message}`);
+    }
+    if (data.ok) return data.result;
+    const retryable = res.status >= 500 || res.status === 429;
+    if (retryable && attempt < waits.length) {
+      await new Promise((r) => setTimeout(r, (data.parameters?.retry_after || 0) * 1000 || waits[attempt]));
+      continue;
+    }
+    throw new Error(`tg ${method}: ${data.description || res.status}`);
+  }
 }
 
 // ---------- кому писати ----------
@@ -196,9 +216,18 @@ export async function sendStudio(html) {
   if (!telegramOn() || !chat) return;
   return tg("sendMessage", { chat_id: chat, parse_mode: "HTML", text: html, disable_notification: true });
 }
+let leadsBusy = false;
 export async function sendLeads() {
   const chat = getSecret("tg_studio_chat");
-  if (!telegramOn() || !chat) return;
+  if (!telegramOn() || !chat || leadsBusy) return;
+  leadsBusy = true;
+  try {
+    await sendLeadsNow(chat);
+  } finally {
+    leadsBusy = false;
+  }
+}
+async function sendLeadsNow(chat) {
   for (const l of all("SELECT * FROM leads WHERE sent = 0 ORDER BY id")) {
     const d = new Date(l.created_at).toLocaleString("uk-UA", { timeZone: "Europe/Kyiv", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
     await tg("sendMessage", {
@@ -265,14 +294,19 @@ async function scheduled() {
   const { telegramBackupTick } = await import("./backup.js");
   await telegramBackupTick().catch((e) => console.error("[tg backup]", e.message));
   const { date, minutes } = kyivNow();
-  if (minutes >= 7 * 60 && getSecret("tg_morning") !== date) {
-    setSecret("tg_morning", date);
-    for (const c of ownerChats()) await sendTo(c.id, `☀️ Доброго ранку!\n\n${dayPage(date)}`).catch(() => {});
-  }
-  if (minutes >= 20 * 60 && getSecret("tg_evening") !== date) {
-    setSecret("tg_evening", date);
-    for (const c of ownerChats()) await sendTo(c.id, `🌙 Записи на завтра\n\n${dayPage(addDays(date, 1))}`).catch(() => {});
-  }
+  // Позначка «надіслано» — лише після успіху; якщо Telegram недоступний, повтор через хвилину (до кінця години)
+  const page = async (key, from, text) => {
+    if (minutes < from || minutes >= from + 60 || getSecret(key) === date) return;
+    try {
+      for (const c of ownerChats()) await sendTo(c.id, text());
+      setSecret(key, date);
+      console.log(`[tg] ${key === "tg_morning" ? "ранкова" : "вечірня"} сторінка надіслана`);
+    } catch (e) {
+      console.error(`[tg] ${key}:`, e.message);
+    }
+  };
+  await page("tg_morning", 7 * 60, () => `☀️ Доброго ранку!\n\n${dayPage(date)}`);
+  await page("tg_evening", 20 * 60, () => `🌙 Записи на завтра\n\n${dayPage(addDays(date, 1))}`);
 }
 
 // ---------- запуск ----------

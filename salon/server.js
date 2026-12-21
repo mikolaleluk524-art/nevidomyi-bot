@@ -1210,18 +1210,21 @@ function visitStats(page) {
   };
 }
 
+let visitsSending = false;
 async function tick() {
   const now = Date.now();
+  // Заявки на сайти, які не дійшли через збій Telegram, — дошлемо
+  sendLeads().catch((e) => console.error("[lead tg]", e.message));
   // Щоранку о 9:00 — власнику (чат заявок на сайти): скільки людей учора заходило
   {
     const { date, minutes } = kyivNow();
-    if (minutes >= 9 * 60 && getSecret("visits_report_day") !== date) {
-      setSecret("visits_report_day", date);
+    if (!visitsSending && minutes >= 9 * 60 && minutes < 12 * 60 && getSecret("visits_report_day") !== date) {
       const y = addDays(date, -1);
       const since = one("SELECT MIN(day) d FROM visits").d;
       const c = (pg) => one("SELECT COUNT(*) n FROM visits WHERE page = ? AND day = ?", pg, y).n;
       const w = (pg) => one("SELECT COUNT(*) n FROM visits WHERE page = ? AND day >= ? AND day <= ?", pg, addDays(y, -6), y).n;
-      if (since && since <= y) sendStudio(`👀 <b>Відвідування за вчора (${y.slice(8, 10)}.${y.slice(5, 7)})</b>\n\n💅 Сайт салону: <b>${c("salon")}</b> ${people(c("salon"))} · за 7 днів: ${w("salon")}\n💻 Сторінка «Зробимо сайт»: <b>${c("sait")}</b> ${people(c("sait"))} · за 7 днів: ${w("sait")}`).catch(() => {});
+      if (!since || since > y) setSecret("visits_report_day", date);
+      else (visitsSending = true), sendStudio(`👀 <b>Відвідування за вчора (${y.slice(8, 10)}.${y.slice(5, 7)})</b>\n\n💅 Сайт салону: <b>${c("salon")}</b> ${people(c("salon"))} · за 7 днів: ${w("salon")}\n💻 Сторінка «Зробимо сайт»: <b>${c("sait")}</b> ${people(c("sait"))} · за 7 днів: ${w("sait")}`).then(() => setSecret("visits_report_day", date)).catch((e) => console.error("[visits report]", e.message)).finally(() => (visitsSending = false));
     }
   }
   // Нові ціни з 1 січня 2027: +50 грн на основні послуги (френч і ремонт — доповнення — без змін)
