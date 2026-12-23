@@ -783,7 +783,7 @@ async function showPremium(id) {
   const p = one("select * from users where id = ?", id);
   const until = Number(p?.premium_until ?? 0);
   const when = premiumActive(until) ? `активний до ${new Date(until * 1000).toLocaleString("uk-UA", { timeZone: TZ })}` : "не активний";
-  await send(id, `💎 Premium\nСтатус: ${when}\nПошуків за анкетою: ${p?.search_credits ?? 0}\n\nВипадковий пошук безкоштовний.\nЧат знайомств — за підпискою або разово:\nПідписка — 300⭐ кожні 30 днів\n1 пошук — 1⭐\n1 день — 20⭐\n1 тиждень — 100⭐\n1 місяць — 300⭐\n\nПідписку Telegram продовжує сам, поки не скасуєш у налаштуваннях.\nЗа друга за посиланням — 3 години Premium.`, {
+  await send(id, `💎 Premium\nСтатус: ${when}\nПошуків за анкетою: ${p?.search_credits ?? 0}\n\nЩо дає Premium:\n💞 Пошук за віком, статтю і містом\n📷 Фото в анкетах\n💋 Флірт з ШІ: до 400 повідомлень на день замість 30\n\nВипадковий пошук безкоштовний.\nЧат знайомств — за підпискою або разово:\nПідписка — 300⭐ кожні 30 днів\n1 пошук — 1⭐\n1 день — 20⭐\n1 тиждень — 100⭐\n1 місяць — 300⭐\n\nПідписку Telegram продовжує сам, поки не скасуєш у налаштуваннях.\nЗа друга за посиланням — 3 години Premium.`, {
     inline_keyboard: [
       [{ text: "Підписка на знайомства · 300⭐", callback_data: "buy:sub" }],
       [{ text: "1 пошук · 1⭐", callback_data: "buy:search" }],
@@ -2349,7 +2349,7 @@ async function showFlirt(id) {
 
 Обери, з ким пофліртувати. Це 🤖 ШІ-персонажі, не живі люди — зате вони онлайн завжди 😏
 
-${premium ? "💎 У тебе Premium — без ліміту." : `Безкоштовно: ${FLIRT_FREE} повідомлень на день. З 💎 Premium — без ліміту.`}`, { inline_keyboard: rows });
+${premium ? "💎 У тебе Premium — до 400 повідомлень на день." : `Безкоштовно: ${FLIRT_FREE} повідомлень на день. З 💎 Premium — до 400.`}`, { inline_keyboard: rows });
 }
 async function onFlirtCallback(id, arg) {
   if (arg === "exit") {
@@ -2386,7 +2386,7 @@ async function flirtTalk(id, key, text) {
     if (premium) return send(id, `🤖 ${nm}: ${L(lang, "Ох, ти мене сьогодні заговорив(ла) 😅 Повертайся завтра!")}`);
     return send(id, `🤖 ${nm}: ${L(lang, `Мені так цікаво з тобою… але безкоштовні ${freeLimit} повідомлень на сьогодні скінчились 🥺`)}
 
-З 💎 Premium — фліртуємо без ліміту. Або повертайся завтра 😘`, { inline_keyboard: [[{ text: "📨 Привести друга: +30 повідомлень щодня", url: flirtShareUrl(id, `🤖 ${nm.slice(3)}: ${L(lang, "Мені так цікаво з тобою…")}`) }], [{ text: "💎 Premium", callback_data: "menu:premium" }], [{ text: "🔍 До живих людей", callback_data: "flirt:exit" }]] });
+З 💎 Premium — до 400 повідомлень на день. Або повертайся завтра 😘`, { inline_keyboard: [[{ text: "1 день · 20⭐", callback_data: "buy:day" }, { text: "1 місяць · 300⭐", callback_data: "buy:month" }], [{ text: "📨 Привести друга: +30 повідомлень щодня", url: flirtShareUrl(id, `🤖 ${nm.slice(3)}: ${L(lang, "Мені так цікаво з тобою…")}`) }], [{ text: "🔍 До живих людей", callback_data: "flirt:exit" }]] });
   }
   run("insert into ai_usage (user_id, day, n) values (?, ?, 1) on conflict (user_id, day) do update set n = n + 1", `f:${id}`, day);
   run("insert into flirt_last (user_id, persona, day) values (?, ?, ?) on conflict (user_id) do update set persona = excluded.persona, day = excluded.day", id, key, day);
