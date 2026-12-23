@@ -1966,6 +1966,31 @@ async function yearRecapTick() {
   } finally { recapBusy = false; }
 }
 
+// 💎 Одноразова новина 23.12.2026 о 18:30: місяць Premium тепер 300⭐ замість 1000⭐.
+// Отримують ті, хто заходив за місяць, без Premium, не в діалозі й не відписався від новин.
+const PRICE_NEWS_DAY = "2026-12-23";
+let priceNewsBusy = false;
+async function priceNewsTick() {
+  const { day, hm } = kyivNow();
+  if (day !== PRICE_NEWS_DAY || hm < "18:30" || hm >= "20:30" || priceNewsBusy) return;
+  if (!run("insert into party_log (day) values (?) on conflict do nothing", "price-300").changes) return;
+  priceNewsBusy = true;
+  try {
+    const rows = q("select id from users where adult = 1 and banned = 0 and status <> 'chat' and premium_until < ? and last_seen > ? and id not in (select id from optout)", nowSec(), nowSec() - 30 * 86400);
+    let sent = 0;
+    for (const row of rows) {
+      try {
+        if (await autoSend(row.id, "news", "💎 Premium подешевшав: місяць тепер 300⭐ замість 1000⭐.\n💋 Флірт з ШІ — до 400 повідомлень на день.\n🎁 Або безкоштовно: за кожного друга — 3 години Premium.", { inline_keyboard: [
+          [{ text: "1 день · 20⭐", callback_data: "buy:day" }, { text: "1 місяць · 300⭐", callback_data: "buy:month" }],
+          [{ text: BTN.invite, callback_data: "menu:invite" }],
+        ] })) sent++;
+      } catch (err) { if (!isGone(err)) console.error("[bot] price news", err.message); }
+      await new Promise((r) => setTimeout(r, 60));
+    }
+    console.info(`[bot] новина про ціну Premium: надіслано ${sent} з ${rows.length}`);
+  } finally { priceNewsBusy = false; }
+}
+
 // 💌 Новорічна листівка: пишеш побажання — отримуєш посилання; прочитати можна лише в боті. До 7 січня.
 const CARD_END = "2027-01-08";
 const CARD_MAX = 500;
@@ -2497,6 +2522,7 @@ export async function partyTick(startEvent) {
   await flirtPingTick();
   await newYearTick(startEvent);
   await yearRecapTick();
+  await priceNewsTick();
   if (hm < PARTY_INVITE || hm >= PARTY_START || partyBusy) return;
   // Запрошення — лише в Ср, Пт, Сб: щоденні сповіщення найчастіше закінчувались блокуванням. Вечірки — щодня.
   if (!PARTY_INVITE_DAYS.includes(kyivWeekday())) return;
