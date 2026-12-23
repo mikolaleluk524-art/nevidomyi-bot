@@ -122,8 +122,8 @@ const PLANS = {
   search: { stars: 1, searches: 1, title: "Пошук за анкетою", label: "1 пошук за анкетою" },
   day: { stars: 20, seconds: 24 * 60 * 60, title: "Premium на 1 день", label: "1 день" },
   week: { stars: 100, seconds: 7 * 24 * 60 * 60, title: "Premium на 1 тиждень", label: "1 тиждень" },
-  month: { stars: 1000, seconds: 30 * 24 * 60 * 60, title: "Premium на 1 місяць", label: "1 місяць" },
-  sub: { stars: 1000, seconds: 30 * 24 * 60 * 60, subscribe: true, title: "Підписка на чат знайомств", label: "30 днів" },
+  month: { stars: 300, seconds: 30 * 24 * 60 * 60, title: "Premium на 1 місяць", label: "1 місяць" },
+  sub: { stars: 300, seconds: 30 * 24 * 60 * 60, subscribe: true, title: "Підписка на чат знайомств", label: "30 днів" },
 };
 
 mkdirSync(dirname(DB_PATH), { recursive: true });
@@ -321,6 +321,12 @@ function code(len = 10) { return randomBytes(Math.ceil(len / 2)).toString("hex")
 function planOf(payload) {
   const id = String(payload || "").replace(/^prem:/, "");
   return id in PLANS ? { id, ...PLANS[id] } : null;
+}
+// Підписки, оформлені за старою ціною, Telegram і далі продовжує за нею.
+const OLD_SUB_STARS = 1000;
+function isOldSub(userId, plan, stars) {
+  return plan?.id === "sub" && stars === OLD_SUB_STARS
+    && Boolean(one("select 1 as x from payments where user_id = ? and payload = 'prem:sub' and stars = ?", String(userId), OLD_SUB_STARS));
 }
 function premiumActive(until) { return Number(until) > nowSec(); }
 
@@ -777,13 +783,13 @@ async function showPremium(id) {
   const p = one("select * from users where id = ?", id);
   const until = Number(p?.premium_until ?? 0);
   const when = premiumActive(until) ? `активний до ${new Date(until * 1000).toLocaleString("uk-UA", { timeZone: TZ })}` : "не активний";
-  await send(id, `💎 Premium\nСтатус: ${when}\nПошуків за анкетою: ${p?.search_credits ?? 0}\n\nВипадковий пошук безкоштовний.\nЧат знайомств — за підпискою або разово:\nПідписка — 1000⭐ кожні 30 днів\n1 пошук — 1⭐\n1 день — 20⭐\n1 тиждень — 100⭐\n1 місяць — 1000⭐\n\nПідписку Telegram продовжує сам, поки не скасуєш у налаштуваннях.\nЗа друга за посиланням — 3 години Premium.`, {
+  await send(id, `💎 Premium\nСтатус: ${when}\nПошуків за анкетою: ${p?.search_credits ?? 0}\n\nВипадковий пошук безкоштовний.\nЧат знайомств — за підпискою або разово:\nПідписка — 300⭐ кожні 30 днів\n1 пошук — 1⭐\n1 день — 20⭐\n1 тиждень — 100⭐\n1 місяць — 300⭐\n\nПідписку Telegram продовжує сам, поки не скасуєш у налаштуваннях.\nЗа друга за посиланням — 3 години Premium.`, {
     inline_keyboard: [
-      [{ text: "Підписка на знайомства · 1000⭐", callback_data: "buy:sub" }],
+      [{ text: "Підписка на знайомства · 300⭐", callback_data: "buy:sub" }],
       [{ text: "1 пошук · 1⭐", callback_data: "buy:search" }],
       [{ text: "1 день · 20⭐", callback_data: "buy:day" }],
       [{ text: "1 тиждень · 100⭐", callback_data: "buy:week" }],
-      [{ text: "1 місяць · 1000⭐", callback_data: "buy:month" }],
+      [{ text: "1 місяць · 300⭐", callback_data: "buy:month" }],
     ],
   });
 }
@@ -794,7 +800,7 @@ async function sendInvoice(id, planId) {
   const invoice = {
     chat_id: id,
     title: tr(id, plan.title),
-    description: tr(id, "subscribe" in plan ? "Чат знайомств на 30 днів. Далі Telegram спише 1000⭐ знову, поки не скасуєш підписку." : `${plan.label} за ${plan.stars}⭐. Оплата зірками Telegram.`),
+    description: tr(id, "subscribe" in plan ? "Чат знайомств на 30 днів. Далі Telegram спише 300⭐ знову, поки не скасуєш підписку." : `${plan.label} за ${plan.stars}⭐. Оплата зірками Telegram.`),
     payload: `prem:${plan.id}`,
     currency: "XTR",
     provider_token: "",
@@ -833,7 +839,7 @@ async function onPreCheckout(query) {
     return;
   }
   const plan = planOf(query.invoice_payload);
-  const ok = Boolean(plan && query.currency === "XTR" && query.total_amount === plan.stars);
+  const ok = Boolean(plan && query.currency === "XTR" && (query.total_amount === plan.stars || isOldSub(query.from.id, plan, query.total_amount)));
   await tg("answerPreCheckoutQuery", { pre_checkout_query_id: query.id, ok, error_message: ok ? undefined : tr(query.from.id, "Тариф змінився. Відкрий Premium ще раз.") });
 }
 
@@ -845,7 +851,7 @@ async function onPaid(id, pay) {
   if (kind === "likes") { ensure(id); return onLikesPaid(id, pay); }
   const plan = planOf(pay.invoice_payload);
   ensure(id);
-  if (!plan || pay.currency !== "XTR" || pay.total_amount !== plan.stars) { await send(id, "Оплату отримано, але тариф не збігся. Напиши в Premium ще раз."); return; }
+  if (!plan || pay.currency !== "XTR" || (pay.total_amount !== plan.stars && !isOldSub(id, plan, pay.total_amount))) { await send(id, "Оплату отримано, але тариф не збігся. Напиши в Premium ще раз."); return; }
   const applied = await withLock(() => {
     const inserted = run("insert into payments (charge_id, user_id, payload, stars) values (?, ?, ?, ?) on conflict (charge_id) do nothing", pay.telegram_payment_charge_id, id, pay.invoice_payload, pay.total_amount);
     if (!inserted.changes) return false;
