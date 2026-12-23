@@ -1357,6 +1357,9 @@ const SANTA_PER_DAY = 40;
 const santaCount = () => one("select count(*) as n from santa")?.n ?? 0;
 const santaStarted = () => Boolean(one("select 1 as x from santa where recipient_id is not null limit 1"));
 const santaRevealOpen = () => { const { day, hm } = kyivNow(); return day > SANTA_REVEAL || (day === SANTA_REVEAL && hm >= "23:00"); };
+// Інші боти власника: Санта для своєї компанії та QR-коди.
+const SANTA_BOT_BTN = { text: "🎁 Санта для своєї компанії", url: "https://t.me/taiemnyi_santa_ua_bot" };
+const QR_BOT_BTN = { text: "🔳 QR-код за секунду", url: "https://t.me/qr_za_sekundu_bot" };
 function santaShareKb(id) {
   const code0 = one("select invite_code from users where id = ?", id)?.invite_code ?? "";
   const link = `https://t.me/${BOT_USERNAME}?start=s_${code0}`;
@@ -1382,6 +1385,7 @@ export async function showSanta(id, inviter = null) {
   const kbRows = [[{ text: "✍️ Написати підопічному", callback_data: "santa:w" }]];
   if (santaRevealOpen() && !row.revealed) kbRows.push([{ text: "🎭 Розкрити себе", callback_data: "santa:rev" }]);
   kbRows.push(santaShareKb(id));
+  kbRows.push([SANTA_BOT_BTN]);
   await send(id, `🎅 Таємний Санта · учасників: ${n}\n\nУ тебе є підопічний — анонімна людина з клубу. Пиши йому побажання й підказки до Нового року. Він(вона) може відповісти, але не знає, хто ти 🤫\n\n31 грудня о 23:00 зможеш розкрити себе 🎭`, { inline_keyboard: kbRows });
 }
 async function santaJoin(id, refId) {
@@ -1827,6 +1831,8 @@ async function showSettings(id) {
     [{ text: one("select 1 as x from mute where user_id = ? and kind = 'streak'", id) ? "🔔 Нагадувати про серію" : "🔕 Не нагадувати про серію", callback_data: "menu:mstreak" }],
     [{ text: one("select 1 as x from mute where user_id = ? and kind = 'top'", id) ? "🔔 Надсилати топ стіни" : "🔕 Не надсилати топ стіни", callback_data: "menu:mtop" }],
     [{ text: one("select 1 as x from mute where user_id = ? and kind = 'flirt'", id) ? "🔔 ШІ може писати першою" : "🔕 Не писати мені першою", callback_data: "menu:mflirt" }],
+    [SANTA_BOT_BTN],
+    [QR_BOT_BTN],
   ] });
 }
 
