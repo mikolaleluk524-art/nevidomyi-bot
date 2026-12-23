@@ -1357,9 +1357,10 @@ const SANTA_PER_DAY = 40;
 const santaCount = () => one("select count(*) as n from santa")?.n ?? 0;
 const santaStarted = () => Boolean(one("select 1 as x from santa where recipient_id is not null limit 1"));
 const santaRevealOpen = () => { const { day, hm } = kyivNow(); return day > SANTA_REVEAL || (day === SANTA_REVEAL && hm >= "23:00"); };
-// Інші боти власника: Санта для своєї компанії та QR-коди.
+// Інші боти власника: Санта для своєї компанії, QR-коди та листівки з картинками.
 const SANTA_BOT_BTN = { text: "🎁 Санта для своєї компанії", url: "https://t.me/taiemnyi_santa_ua_bot" };
 const QR_BOT_BTN = { text: "🔳 QR-код за секунду", url: "https://t.me/qr_za_sekundu_bot" };
+const CARDS_BOT_BTN = { text: "🖼 Листівка з картинкою", url: "https://t.me/lystivky_ua_bot?start=nevidomyi" };
 function santaShareKb(id) {
   const code0 = one("select invite_code from users where id = ?", id)?.invite_code ?? "";
   const link = `https://t.me/${BOT_USERNAME}?start=s_${code0}`;
@@ -1831,6 +1832,7 @@ async function showSettings(id) {
     [{ text: one("select 1 as x from mute where user_id = ? and kind = 'streak'", id) ? "🔔 Нагадувати про серію" : "🔕 Не нагадувати про серію", callback_data: "menu:mstreak" }],
     [{ text: one("select 1 as x from mute where user_id = ? and kind = 'top'", id) ? "🔔 Надсилати топ стіни" : "🔕 Не надсилати топ стіни", callback_data: "menu:mtop" }],
     [{ text: one("select 1 as x from mute where user_id = ? and kind = 'flirt'", id) ? "🔔 ШІ може писати першою" : "🔕 Не писати мені першою", callback_data: "menu:mflirt" }],
+    [CARDS_BOT_BTN],
     [SANTA_BOT_BTN],
     [QR_BOT_BTN],
   ] });
@@ -2023,6 +2025,7 @@ async function saveCard(id, text) {
   await send(id, "✅ Листівка готова!\n\nНатисни «Надіслати» й обери, кому. Відкрити її можна лише в боті 🎄\nКоли її відкриють — я скажу 😉", { inline_keyboard: [
     [{ text: "📨 Надіслати листівку", url: share }],
     [{ text: "✍️ Ще одна листівка", callback_data: "card:new" }],
+    [CARDS_BOT_BTN],
   ] });
 }
 export async function showCard(id, cid) {
