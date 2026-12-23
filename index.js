@@ -75,7 +75,7 @@ async function loop(gen) {
       const updates = await tg("getUpdates", {
         offset,
         timeout: 25,
-        allowed_updates: ["message", "callback_query", "pre_checkout_query"],
+        allowed_updates: ["message", "callback_query", "pre_checkout_query", "inline_query"],
       });
       beat = Date.now();
       for (const update of updates) {

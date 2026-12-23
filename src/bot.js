@@ -3444,11 +3444,39 @@ async function onGroupCallback(cq) {
   }
 }
 
+// 🔎 Інлайн-режим: у будь-якому чаті «@бот» → пляшечка, передбачення, анонімне посилання, тест.
+// Працює, коли інлайн увімкнено в @BotFather (/setinline). Кнопки ведуть у бот (мітка ad_inline).
+async function onInlineQuery(iq) {
+  const id = String(iq.from.id);
+  const lang = guessLang(iq.from.language_code);
+  const name = groupName(iq.from);
+  const me = one("select invite_code, banned from users where id = ?", id);
+  if (me?.banned) return tg("answerInlineQuery", { inline_query_id: iq.id, results: [], cache_time: 60, is_personal: true });
+  const adLink = `https://t.me/${BOT_USERNAME}?start=ad_inline`;
+  const btn = (text, url) => ({ inline_keyboard: [[{ text: L(lang, text), url }]] });
+  const act = GROUP_ACTIONS[Math.floor(Math.random() * GROUP_ACTIONS.length)];
+  const article = (rid, title, description, text, markup) => ({ type: "article", id: rid, title: L(lang, title), description: L(lang, description), input_message_content: { message_text: L(lang, text) }, reply_markup: markup });
+  const results = [
+    article("bottle", "🍾 Крутнути пляшечку", "Кому випаде поцілунок?", `🍾 ${name} крутить пляшечку… вона зупиняється на тому, хто відповість першим 😏\n${act}`, btn("🍾 Грати в «Невідомому»", adLink)),
+    article("predict", "🔮 Передбачення на 2027", "Що тебе чекає в новому році", `🔮 Передбачення на 2027 для ${name}:\n${predictionFor(id)}`, btn("🔮 Отримати своє передбачення", me?.invite_code ? quizLink("p", me.invite_code) : adLink)),
+  ];
+  if (me?.invite_code) {
+    results.push(
+      article("confess", "💌 Напиши мені анонімно", "Твоє посилання для анонімних повідомлень", "💌 Напиши мені анонімно — я не дізнаюсь, хто ти 👀", btn("✍️ Написати анонімно", confessLink(me.invite_code))),
+      article("match", "💘 Тест «Наскільки ми схожі?»", "7 питань — і побачиш відсоток", "💘 Наскільки ми схожі? Пройди мій тест — 7 питань 😏", btn("💘 Пройти тест", quizLink("m", me.invite_code))),
+    );
+  } else {
+    results.push(article("chat", "🔞 Анонімний чат 18+", "Знайомства без імен і номерів", "🔞 Анонімний чат 18+, гра в бутилочку і зізнання — у «Невідомому» 😏", btn("🔞 Відкрити «Невідомий»", adLink)));
+  }
+  await tg("answerInlineQuery", { inline_query_id: iq.id, results, cache_time: 0, is_personal: true });
+}
+
 export async function handleUpdate(update) {
   const seen = run("insert into updates (id) values (?) on conflict (id) do nothing", update.update_id);
   if (!seen.changes) return;
   // Таблиця дедуплікації не має рости безкінечно.
   if (update.update_id % 500 === 0) run("delete from updates where id < ?", update.update_id - 100000);
+  if (update.inline_query) { try { await onInlineQuery(update.inline_query); } catch (err) { console.error("[bot] inline", err.message); } return; }
   if (update.pre_checkout_query) { try { await onPreCheckout(update.pre_checkout_query); } catch (err) { console.error("[bot] precheckout", err.message); } return; }
   const from = update.callback_query?.from ?? update.message?.from;
   if (!from) return;
