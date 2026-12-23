@@ -347,7 +347,9 @@ function spam(id) {
 const kb = (rows) => ({ keyboard: rows.map((r) => r.map((text) => ({ text }))), resize_keyboard: true, is_persistent: true });
 // «Гра» — звичайна кнопка, а не web_app: Mini App з кнопки клавіатури не отримує initData.
 // Бот відповідає інлайн-кнопкою, яка працює.
-const lobbyKb = () => kb([[BTN.game], [BTN.kdp], ...(kyivDay() < CARD_END ? [[BTN.card]] : []), [BTN.santa, BTN.flirt], [BTN.predict, BTN.spin], [BTN.search], [BTN.confess, BTN.match], [BTN.profile, BTN.premium], [BTN.invite, BTN.settings]]);
+// Меню за статистикою кнопок (23.12): спершу живі люди — гра, пошук, «Поцілую · Побачення · Пропущу».
+// Тест сумісності й налаштування — у профілі; «Запросити друзів» ще й після кожного діалогу.
+const lobbyKb = () => kb([[BTN.game], [BTN.search], [BTN.kdp], ...(kyivDay() < CARD_END ? [[BTN.card]] : []), [BTN.flirt, BTN.confess], [BTN.santa, BTN.predict], [BTN.spin, BTN.premium], [BTN.profile, BTN.invite]]);
 const chatKb = () => kb([[BTN.next, BTN.stop], [BTN.gift, BTN.reveal], [BTN.report]]);
 const searchKb = () => kb([[BTN.cancel], [BTN.game]]);
 function menuFor(id) {
@@ -776,7 +778,7 @@ async function showProfile(id) {
   const p = one("select * from users where id = ?", id);
   const pics = one("select count(*) as n from photos where user_id = ?", id);
   const invites = one("select count(*) as n from users where invited_by = ?", id);
-  await send(id, `Профіль\nІм’я: ${p?.display_name ?? "не вказано"}\nСтать: ${p?.gender ?? "не вказано"}\nВік: ${p?.profile_age ?? "не вказано"}\nЗвідки: ${p?.city ?? "не вказано"}\nЦіль: ${p?.aim ?? "не вказано"}\nПро себе: ${p?.interests ?? "не вказано"}\nФото: ${pics?.n ? "є, бачать лише з Premium" : "немає"}\nPremium: ${p && premiumActive(p.premium_until) ? "активний" : "немає"}\nПошуків за анкетою: ${p?.search_credits ?? 0}\nЗапросив друзів: ${invites?.n ?? 0}`, { inline_keyboard: [[{ text: "📝 Заповнити анкету", callback_data: "menu:form" }, { text: "📷 Завантажити фото", callback_data: "menu:photo" }]] });
+  await send(id, `Профіль\nІм’я: ${p?.display_name ?? "не вказано"}\nСтать: ${p?.gender ?? "не вказано"}\nВік: ${p?.profile_age ?? "не вказано"}\nЗвідки: ${p?.city ?? "не вказано"}\nЦіль: ${p?.aim ?? "не вказано"}\nПро себе: ${p?.interests ?? "не вказано"}\nФото: ${pics?.n ? "є, бачать лише з Premium" : "немає"}\nPremium: ${p && premiumActive(p.premium_until) ? "активний" : "немає"}\nПошуків за анкетою: ${p?.search_credits ?? 0}\nЗапросив друзів: ${invites?.n ?? 0}`, { inline_keyboard: [[{ text: "📝 Заповнити анкету", callback_data: "menu:form" }, { text: "📷 Завантажити фото", callback_data: "menu:photo" }], [{ text: BTN.match, callback_data: "menu:match" }, { text: BTN.settings, callback_data: "menu:settings" }]] });
 }
 
 async function showPremium(id) {
@@ -1864,6 +1866,7 @@ async function offerBack(id) {
   await send(id, "Як тобі співрозмовник? Якщо симпатія взаємна — я відкрию чат знову 😉", { inline_keyboard: [
     [{ text: "❤️ Сподобався", callback_data: `like:y:${tok}` }, { text: "👋 Не дуже", callback_data: `like:n:${tok}` }],
     [{ text: `↩️ Повернути співрозмовника · ${BACK_STARS}⭐`, callback_data: "back" }],
+    [{ text: BTN.invite, callback_data: "menu:invite" }],
   ] });
 }
 async function onLike(id, yes, tok, queryId) {
@@ -3336,7 +3339,7 @@ export async function handleUpdate(update) {
         if (item === "lang") await showLanguage(id);
         else if (item === "rules") await showRules(id);
         else if (item === "help") await showHelp(id);
-        else if (item === "form" || item === "photo" || item === "game" || item === "invite" || item === "premium" || item === "wall" || item === "opinion") await onCommand(id, id, item, "", from);
+        else if (item === "form" || item === "photo" || item === "game" || item === "invite" || item === "premium" || item === "wall" || item === "opinion" || item === "match" || item === "settings") await onCommand(id, id, item, "", from);
         else if (item === "mstreak" || item === "mtop" || item === "mflirt") {
           const kind = item.slice(1);
           const was = run("delete from mute where user_id = ? and kind = ?", id, kind).changes;
