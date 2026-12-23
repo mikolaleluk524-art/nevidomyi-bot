@@ -859,6 +859,7 @@ const ENTRIES = [
   ["У 2027 ти нарешті отримаєш відповідь на питання, яке давно мучить 💭", "В 2027 ты наконец получишь ответ на вопрос, который давно мучает 💭", "In 2027 you'll finally get the answer to a question that's been bugging you 💭"],
   ["Рік почнеться з флірту, а закінчиться обіймами під ялинкою 🎄", "Год начнётся с флирта, а закончится объятиями под ёлкой 🎄", "The year will start with flirting and end with hugs under the tree 🎄"],
   ["🔮 Передбачення на 2027", "🔮 Предсказание на 2027", "🔮 Prediction for 2027"],
+  ["👥 Новинка: додай мене в чат з друзями — там є 🍾 пляшечка і 💘 пара дня!", "👥 Новинка: добавь меня в чат с друзьями — там есть 🍾 бутылочка и 💘 пара дня!", "👥 New: add me to a chat with friends — there's 🍾 spin the bottle and 💘 couple of the day!"],
   ["🍾 Пляшечка для чату", "🍾 Бутылочка для чата", "🍾 Spin the bottle for the chat"],
   ["➕ Додати бота в групу: пляшечка для чату", "➕ Добавить бота в группу: бутылочка для чата", "➕ Add the bot to a group: bottle for your chat"],
   ["🔞 Анонімний чат 18+", "🔞 Анонимный чат 18+", "🔞 Anonymous chat 18+"],
