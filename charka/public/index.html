@@ -271,7 +271,7 @@ function radar(){
  h+=`<circle r="${S+8}" fill="url(#g)" stroke="#6b2a3d" stroke-width="2"/><text y="${-S-14}" text-anchor="middle" fill="#d9aab6" font-size="11">Пн</text>`;
  [.25,.5,.75,1].forEach(f=>{h+=`<circle r="${rr(f)}" fill="none" stroke="#6b2a3d" stroke-dasharray="3 5"/><text x="4" y="${-rr(f)+14}" fill="#d9aab6" font-size="11">${esc(dist(Math.round(rad*f/50)*50))}</text>`});
  h+=`<path class="sweep" d="M0 0 L${S} 0 A${S} ${S} 0 0 0 ${S*Math.cos(-.6)} ${S*Math.sin(-.6)} Z" fill="url(#sw)"/>`;
- L.forEach(p=>{const r=rr(p.d/rad),t=p.a*Math.PI/180,x=r*Math.sin(t),y=-r*Math.cos(t),o=p.offer,c=o?COL[o.k]||'#fff':'#8a6a74',s=o?7+Math.sqrt(o.v)*4:7,right=x>=0,lx=right?x+s+5:x-s-5,an=right?'start':'end';
+ L.forEach(p=>{const r=rr(p.d/rad),t=p.a*Math.PI/180,x=r*Math.sin(t),y=-r*Math.cos(t),o=p.offer,c=o?COL[o.k]||'#fff':'#8a6a74',s=o?7+Math.sqrt(o.v)*4:7,lab=o?vol(o.v)+' '+o.k.toLowerCase():'шукає компанію',tw=Math.max(p.name.length*7.5,lab.length*6),right=x>=0?x+s+5+tw<=206:x-s-5-tw<-206,lx=right?x+s+5:x-s-5,an=right?'start':'end';
   h+=`<g class="pin" data-id="${esc(p.id)}" tabindex="0" role="button" aria-label="${esc(p.name)}, ${esc(dist(p.d))}">
   <ellipse cx="${x}" cy="${y+s+2}" rx="${s*.8}" ry="2.5" fill="#000" opacity=".35"/>
   <circle class="dot" cx="${x}" cy="${y}" r="${s}" fill="${c}" stroke="${rel(p.id)==='friend'?'#9fe3b0':'#2b0a15'}" stroke-width="${rel(p.id)==='friend'?3:2}"/>
