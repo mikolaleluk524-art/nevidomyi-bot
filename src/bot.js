@@ -270,6 +270,9 @@ function openDatabase() {
   next.exec("create table if not exists usage (day text not null, action text not null, user_id text not null, primary key (day, action, user_id))");
   next.exec("create table if not exists group_players (chat_id text not null, user_id text not null, name text not null, at integer not null, primary key (chat_id, user_id))");
   next.exec("create table if not exists group_pair (chat_id text not null, day text not null, a text not null, b text not null, primary key (chat_id, day))");
+  next.exec("create table if not exists groups (chat_id text primary key, code text not null unique, title text, at integer not null, lang text)");
+  next.exec("create table if not exists group_msgs (chat_id text not null, user_id text not null, at integer not null)");
+  if (!next.prepare("pragma table_info(users)").all().some((c) => c.name === "gconf_to")) next.exec("alter table users add column gconf_to text; alter table users add column gconf_at integer");
   next.exec("create table if not exists spins (user_id text not null, day text not null, value integer not null, created_at integer not null, primary key (user_id, day))");
   // 🎁 Подарунок у розсилці: акція (що дає і до коли) і хто вже забрав.
   next.exec("create table if not exists promos (id text primary key, roses integer not null, hours integer not null, until integer not null)");
@@ -565,6 +568,8 @@ async function onboardAge(id, text) {
   run("update users set adult = 1, profile_age = ?, pending = null, status = case when status = 'new' then 'lobby' else status end where id = ?", n, id);
   await rewardInvite(id);
   await showLobby(id, "Готово! 🎉\n\n🍾 Гра в бутилочку — спільна гра із завданнями й подарунками.\n🔍 Знайти співрозмовника — анонімний чат один на один.\n💌 Анонімні зізнання — твоє посилання, за яким тобі пишуть анонімно.");
+  // Прийшов з групи, щоб написати анонімно в чат, — одразу даємо написати.
+  if (one("select gconf_to from users where id = ? and gconf_at > ?", id, nowSec() - 3600)?.gconf_to) return askGroupConfess(id);
   // Прийшов за посиланням зізнань — одразу даємо написати.
   const confessTo = one("select confess_to from users where id = ? and confess_at > ?", id, nowSec() - 3600)?.confess_to;
   if (confessTo) return askConfess(id, confessTo);
@@ -2969,6 +2974,21 @@ async function onCommand(chatId, id, name, args, from) {
     const me = ensure(id, from);
     const startCode = args.trim();
     if (startCode.startsWith("meet_")) return askMeet(id, startCode.slice(5).replace(/[^a-z0-9]/gi, "").slice(0, 12));
+    // 👥 Анонімне повідомлення в груповий чат: ?start=gc_<код групи>.
+    if (startCode.startsWith("gc_")) {
+      const g = one("select chat_id, title from groups where code = ?", startCode.slice(3).replace(/[^a-z0-9]/gi, "").slice(0, 12));
+      if (g) {
+        if (me.status === "new") run("update users set source = 'group' where id = ? and source is null", id);
+        run("update users set gconf_to = ?, gconf_at = ? where id = ?", g.chat_id, nowSec(), id);
+        if (me.banned) return send(chatId, "Доступ до бота обмежено.");
+        if (!me.lang) run("update users set lang = ? where id = ? and lang is null", guessLang(me.language_code), id);
+        if (!me.adult) {
+          await send(chatId, `💌 Анонімне повідомлення в чат «${g.title || "група"}»\n\nДва швидкі питання — і пиши. Ніхто не дізнається, що це ти 🤫`, { remove_keyboard: true });
+          return showAge(chatId);
+        }
+        return askGroupConfess(id);
+      }
+    }
     // 💌 Посилання для анонімних зізнань: ?start=c_<код власника>.
     if (startCode.startsWith("c_")) {
       const owner = one("select id, first_name from users where invite_code = ? limit 1", startCode.slice(2).replace(/[^a-z0-9]/gi, "").slice(0, 12));
@@ -3154,6 +3174,7 @@ async function onText(message, id, text) {
   const pending = one("select pending from users where id = ?", id)?.pending;
   if ((pending === "santa_w" || pending === "santa_r") && me.status !== "chat") return santaSend(id, text, pending === "santa_w" ? "w" : "r");
   if (pending === "confess" && me.status !== "chat") return deliverConfession(id, text);
+  if (pending === "gconf" && me.status !== "chat") return deliverGroupConfess(id, text);
   if (pending === "card" && me.status !== "chat") return saveCard(id, text);
   if (pending?.startsWith("cardre:") && me.status !== "chat") return replyCard(id, pending.slice(7), text);
   if (pending === "wallpost" && me.status !== "chat") return savePost(id, "wall", text);
@@ -3285,30 +3306,76 @@ function groupJoin(chatId, from) {
 function groupPlayers(chatId) {
   return q("select user_id, name from group_players where chat_id = ? and at > ?", String(chatId), nowSec() - 30 * 86400);
 }
-function bottleText(n) { return `🍾 Пляшечка в чаті!\nТисни «🙋 Я в грі», а потім «🍾 Крутити».\nГравців: ${n}`; }
-const bottleKb = () => ({ inline_keyboard: [[{ text: "🙋 Я в грі", callback_data: "gb:join" }, { text: "🍾 Крутити", callback_data: "gb:spin" }], [{ text: "💘 Пара дня", callback_data: "gb:para" }], GROUP_LINK_BTN()] });
-async function groupWelcome(chatId, lang) {
-  await groupSend(chatId, lang, "👋 Привіт! Я «Невідомий» — граю з вашим чатом.\n\n🍾 /bottle — пляшечка: кому випаде поцілунок\n💘 /para — пара дня в чаті\n\n🔞 Анонімний чат і знайомства — у мене в особистих.", bottleKb());
+function groupCode(chat) {
+  const chatId = String(chat.id);
+  const row = one("select code from groups where chat_id = ?", chatId);
+  if (row) { run("update groups set title = ?, at = ? where chat_id = ?", chat.title ?? null, nowSec(), chatId); return row.code; }
+  const c = code(8);
+  run("insert into groups (chat_id, code, title, at) values (?, ?, ?, ?) on conflict (chat_id) do nothing", chatId, c, chat.title ?? null, nowSec());
+  return one("select code from groups where chat_id = ?", chatId)?.code ?? c;
 }
-async function groupPara(chatId, lang) {
+const anonBtn = (chat) => ({ text: "💌 Написати анонімно в чат", url: `https://t.me/${BOT_USERNAME}?start=gc_${groupCode(chat)}` });
+const GCONF_MAX = 400;
+async function askGroupConfess(id) {
+  const me = one("select gconf_to, status from users where id = ?", id);
+  const g = me?.gconf_to ? one("select chat_id, title from groups where chat_id = ?", me.gconf_to) : null;
+  if (!g) return showLobby(id);
+  if (me.status === "chat") return send(id, "Спочатку заверши поточний діалог.");
+  run("update users set pending = 'gconf' where id = ?", id);
+  await send(id, `💌 Анонімно в чат «${g.title || "група"}»\n\nНапиши повідомлення — бот опублікує його в чаті без твого імені 🤫\nБез посилань, @нікнеймів і номерів телефону.`, cancelKb);
+}
+async function deliverGroupConfess(id, text) {
+  run("update users set pending = null where id = ?", id);
+  const me = one("select gconf_to from users where id = ?", id);
+  const g = me?.gconf_to ? one("select chat_id, title from groups where chat_id = ?", me.gconf_to) : null;
+  if (!g) return showLobby(id);
+  const body = String(text).trim().slice(0, GCONF_MAX);
+  if (!body) return askGroupConfess(id);
+  if (leaksContact(body)) { await send(id, "Без посилань, @нікнеймів і номерів телефону 🙏 Спробуй ще раз."); return askGroupConfess(id); }
+  const mine = one("select count(*) as n from group_msgs where user_id = ? and at > ?", id, nowSec() - 86400)?.n ?? 0;
+  const theirs = one("select count(*) as n from group_msgs where chat_id = ? and at > ?", g.chat_id, nowSec() - 86400)?.n ?? 0;
+  if (mine >= 5 || theirs >= 30) return showLobby(id, "На сьогодні досить анонімних повідомлень. Повертайся завтра 🙂");
+  const lang = one("select lang from groups where chat_id = ?", g.chat_id)?.lang || "uk";
+  const chat = { id: g.chat_id, title: g.title };
+  try {
+    await groupSend(g.chat_id, lang, `💌 Анонімне повідомлення:\n\n${body}`, { inline_keyboard: [[anonBtn(chat)], GROUP_LINK_BTN()] });
+  } catch (err) {
+    console.error("[bot] gconf post", err.message);
+    return showLobby(id, "Не вдалося опублікувати: бота вже немає в тому чаті.");
+  }
+  run("insert into group_msgs (chat_id, user_id, at) values (?, ?, ?)", g.chat_id, id, nowSec());
+  console.info("[bot] анонімне в групу");
+  await send(id, "✅ Опубліковано в чаті анонімно!\n\nА тепер — анонімний чат 18+ і гра в бутилочку тут, у мене 😉", { inline_keyboard: [[{ text: "✍️ Написати ще", callback_data: "gconf:more" }], [{ text: "🍾 Грати зараз", web_app: { url: GAME_URL } }]] });
+}
+function bottleText(n) { return `🍾 Пляшечка в чаті!\nТисни «🙋 Я в грі», а потім «🍾 Крутити».\nГравців: ${n}`; }
+const bottleKb = (chat) => ({ inline_keyboard: [[{ text: "🙋 Я в грі", callback_data: "gb:join" }, { text: "🍾 Крутити", callback_data: "gb:spin" }], [{ text: "💘 Пара дня", callback_data: "gb:para" }], [anonBtn(chat)], GROUP_LINK_BTN()] });
+async function groupWelcome(chat, lang) {
+  const chatId = chat.id;
+  await groupSend(chatId, lang, "👋 Привіт! Я «Невідомий» — граю з вашим чатом.\n\n🍾 /bottle — пляшечка: кому випаде поцілунок\n💘 /para — пара дня в чаті\n💌 /anon — анонімне повідомлення в чат\n\n🔞 Анонімний чат і знайомства — у мене в особистих.", bottleKb(chat));
+}
+async function groupPara(chat, lang) {
+  const chatId = chat.id;
   const day = kyivDay();
   let pair = one("select a, b from group_pair where chat_id = ? and day = ?", String(chatId), day);
   if (!pair) {
     const players = groupPlayers(chatId);
-    if (players.length < 2) return groupSend(chatId, lang, "💘 Для пари дня потрібно хоча б 2 гравці — тисніть «🙋 Я в грі».", bottleKb());
+    if (players.length < 2) return groupSend(chatId, lang, "💘 Для пари дня потрібно хоча б 2 гравці — тисніть «🙋 Я в грі».", bottleKb(chat));
     const i = Math.floor(Math.random() * players.length);
     let j = Math.floor(Math.random() * (players.length - 1)); if (j >= i) j++;
     run("insert into group_pair (chat_id, day, a, b) values (?, ?, ?, ?) on conflict do nothing", String(chatId), day, players[i].name, players[j].name);
     pair = one("select a, b from group_pair where chat_id = ? and day = ?", String(chatId), day);
   }
-  await groupSend(chatId, lang, `💘 Пара дня в цьому чаті:\n${pair.a} + ${pair.b} 💞\nНова пара — завтра.`, { inline_keyboard: [[{ text: "🍾 Крутити пляшечку", callback_data: "gb:spin" }], GROUP_LINK_BTN()] });
+  await groupSend(chatId, lang, `💘 Пара дня в цьому чаті:\n${pair.a} + ${pair.b} 💞\nНова пара — завтра.`, { inline_keyboard: [[{ text: "🍾 Крутити пляшечку", callback_data: "gb:spin" }], [anonBtn(chat)], GROUP_LINK_BTN()] });
 }
 async function onGroupMessage(message) {
-  const chatId = message.chat.id;
+  const chat = message.chat;
+  const chatId = chat.id;
   const lang = groupLang(message.from);
+  // Мова чату — за тим, хто останнім кликав бота командою: нею підписуємо анонімні повідомлення.
+  if (message.from && !message.from.is_bot) { groupCode(chat); run("update groups set lang = ? where chat_id = ?", lang, String(chatId)); }
   if (message.new_chat_members?.some((m) => m.is_bot && m.username?.toLowerCase() === BOT_USERNAME.toLowerCase())) {
     console.info("[bot] додали в групу");
-    return groupWelcome(chatId, lang);
+    return groupWelcome(chat, lang);
   }
   const text = typeof message.text === "string" ? message.text.trim() : "";
   if (!text.startsWith("/")) return;
@@ -3318,24 +3385,26 @@ async function onGroupMessage(message) {
   const cmd = cmdRaw.toLowerCase();
   if (["bottle", "spin", "game", "play"].includes(cmd)) {
     if (message.from && !message.from.is_bot) groupJoin(chatId, message.from);
-    return groupSend(chatId, lang, bottleText(groupPlayers(chatId).length), bottleKb());
+    return groupSend(chatId, lang, bottleText(groupPlayers(chatId).length), bottleKb(chat));
   }
-  if (["para", "pair", "couple"].includes(cmd)) return groupPara(chatId, lang);
-  return groupWelcome(chatId, lang);
+  if (["para", "pair", "couple"].includes(cmd)) return groupPara(chat, lang);
+  if (["anon", "confess", "ask"].includes(cmd)) return groupSend(chatId, lang, "💌 Хочеш сказати щось анонімно?\nТисни кнопку — бот опублікує повідомлення тут без твого імені 🤫", { inline_keyboard: [[anonBtn(chat)], GROUP_LINK_BTN()] });
+  return groupWelcome(chat, lang);
 }
 async function onGroupCallback(cq) {
-  const chatId = cq.message?.chat?.id;
+  const chat = cq.message?.chat;
+  const chatId = chat?.id;
   const lang = groupLang(cq.from);
   const answer = (text, alert = false) => tg("answerCallbackQuery", { callback_query_id: cq.id, ...(text ? { text: L(lang, text), show_alert: alert } : {}) }).catch(() => {});
-  if (!chatId || cq.message.chat.type === "private") return answer("Ця кнопка працює в груповому чаті.");
+  if (!chatId || chat.type === "private") return answer("Ця кнопка працює в груповому чаті.");
   const action = cq.data.slice(3);
   if (action === "join") {
     groupJoin(chatId, cq.from);
     await answer("✅ Ти в грі!");
-    try { await tg("editMessageText", { chat_id: chatId, message_id: cq.message.message_id, text: L(lang, bottleText(groupPlayers(chatId).length)), reply_markup: localizeMarkup(lang, bottleKb()) }); } catch {}
+    try { await tg("editMessageText", { chat_id: chatId, message_id: cq.message.message_id, text: L(lang, bottleText(groupPlayers(chatId).length)), reply_markup: localizeMarkup(lang, bottleKb(chat)) }); } catch {}
     return;
   }
-  if (action === "para") { await answer(); return groupPara(chatId, lang); }
+  if (action === "para") { await answer(); return groupPara(chat, lang); }
   if (action === "spin") {
     groupJoin(chatId, cq.from);
     const last = groupSpinAt.get(String(chatId)) ?? 0;
@@ -3346,7 +3415,7 @@ async function onGroupCallback(cq) {
     await answer();
     const target = others[Math.floor(Math.random() * others.length)];
     const act = GROUP_ACTIONS[Math.floor(Math.random() * GROUP_ACTIONS.length)];
-    await groupSend(chatId, lang, `🍾 ${groupName(cq.from)} крутить пляшечку… вона зупиняється на ${target.name}!\n${act}`, bottleKb());
+    await groupSend(chatId, lang, `🍾 ${groupName(cq.from)} крутить пляшечку… вона зупиняється на ${target.name}!\n${act}`, bottleKb(chat));
   }
 }
 
@@ -3374,6 +3443,7 @@ export async function handleUpdate(update) {
   if (update.callback_query) {
     const data = update.callback_query.data ?? "";
     const queryId = update.callback_query.id;
+    if (data === "gconf:more") { try { await tg("answerCallbackQuery", { callback_query_id: queryId }); await askGroupConfess(id); } catch (err) { console.error("[bot] gconf", err.message); } return; }
     if (data.startsWith("gb:")) { try { await onGroupCallback(update.callback_query); } catch (err) { console.error("[bot] group cb", err.message); } return; }
     try {
       if (data === "age:yes") await onAge(id, true, queryId);
@@ -3487,7 +3557,7 @@ export async function handleUpdate(update) {
     const me = ensure(id, from);
     if (me.banned) return await send(id, "Доступ до бота обмежено.");
     if (!me.adult) return await showAge(id);
-    if (["confess", "wallpost", "qotd"].includes(me.pending) || me.pending?.startsWith("creply:")) return await send(id, "Поки що можна надіслати лише текст ✍️", cancelKb);
+    if (["confess", "gconf", "wallpost", "qotd"].includes(me.pending) || me.pending?.startsWith("creply:")) return await send(id, "Поки що можна надіслати лише текст ✍️", cancelKb);
     if (me.status !== "chat") return await showLobby(id, "Фото, голос і стікери можна надсилати лише в діалозі.");
     await relay(message, id);
   } catch (err) { console.error("[bot] message", err.stack || err.message); }
@@ -3524,7 +3594,7 @@ export async function publishCommands() {
     const scope = lang === "uk" ? {} : { language_code: lang };
     await tg("setMyCommands", { commands: commandList(lang), ...scope });
     // У групах — лише групові ігри.
-    await tg("setMyCommands", { commands: [{ command: "bottle", description: L(lang, "🍾 Пляшечка для чату") }, { command: "para", description: L(lang, "💘 Пара дня") }], scope: { type: "all_group_chats" }, ...(lang === "uk" ? {} : { language_code: lang }) }).catch((err) => console.error("[bot] group commands", err.message));
+    await tg("setMyCommands", { commands: [{ command: "bottle", description: L(lang, "🍾 Пляшечка для чату") }, { command: "para", description: L(lang, "💘 Пара дня") }, { command: "anon", description: L(lang, "💌 Анонімно в чат") }], scope: { type: "all_group_chats" }, ...(lang === "uk" ? {} : { language_code: lang }) }).catch((err) => console.error("[bot] group commands", err.message));
     await tg("setMyShortDescription", { short_description: ABOUT[lang].short, ...scope }).catch((err) => console.error("[bot] short description", err.message));
     await tg("setMyDescription", { description: ABOUT[lang].long, ...scope }).catch((err) => console.error("[bot] description", err.message));
     // Telegram дозволяє змінювати ім'я нечасто — помилку «Too Many Requests» просто пропускаємо.
