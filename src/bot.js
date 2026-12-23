@@ -2547,7 +2547,8 @@ export async function partyTick(startEvent) {
     let sent = 0;
     for (const row of rows) {
       try {
-        if (await autoSend(row.id, "party", theme.text, { inline_keyboard: theme.buttons })) sent++;
+        // Разом із запрошенням — підказка про ігри в групових чатах (нові люди приходять цілими чатами).
+        if (await autoSend(row.id, "party", `${theme.text}\n\n👥 Новинка: додай мене в чат з друзями — там є 🍾 пляшечка і 💘 пара дня!`, { inline_keyboard: [...theme.buttons, [{ text: GROUP_ADD_TEXT, url: GROUP_ADD_URL }]] })) sent++;
       } catch (err) { if (!isGone(err)) console.error("[bot] party", err.message); }
       await new Promise((r) => setTimeout(r, 60));
     }
