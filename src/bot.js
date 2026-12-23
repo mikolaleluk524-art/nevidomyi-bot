@@ -718,12 +718,36 @@ async function enqueue(id, mode) {
   }
   if (result.kind === "waiting") {
     await send(id, result.mode === "dating" ? "Шукаю анкету за віком, статтю і містом. Якщо зараз нікого немає — зачекай." : result.mode === "speed" ? "⚡ Шукаю пару для швидкого побачення. Щойно хтось з’явиться — почнемо!" : "Шукаю випадкову людину. Це безкоштовно. Якщо черга порожня — зачекай.");
-    if (process.env.GEMINI_API_KEY && !one("select ai_chat from users where id = ?", id)?.ai_chat) {
-      await send(id, "🤖 Поки чекаєш — хочеш поговорити з ШІ-співрозмовником? Щойно з’явиться жива людина, я одразу тебе з’єднаю.", { inline_keyboard: [[{ text: "🤖 Поговорити з ШІ", callback_data: "ai:on" }]] });
-    }
+    // Новенький не має чекати в порожнечі: одразу — чим зайнятись, поки шукаємо (з черги не виходимо).
+    if (!one("select ai_chat from users where id = ?", id)?.ai_chat) await send(id, "🤖 Поки чекаєш — хочеш поговорити з ШІ-співрозмовником? Щойно з’явиться жива людина, я одразу тебе з’єднаю.", waitKb());
+    scheduleWaitPing(id, result.mode);
     return "waiting";
   }
   return result.kind;
+}
+
+// ⏳ Поки шукаємо: ШІ, стіл у грі (там завжди хтось є) і «Поцілую · Побачення · Пропущу».
+function waitKb() {
+  const rows = [];
+  if (process.env.GEMINI_API_KEY) rows.push([{ text: "🤖 Поговорити з ШІ", callback_data: "ai:on" }]);
+  rows.push([{ text: "🍾 Грати за столом", web_app: { url: GAME_URL } }], [{ text: BTN.kdp, callback_data: "kdp:go" }]);
+  return { inline_keyboard: rows };
+}
+const WAIT_PING_MS = 45_000;
+const waitPings = new Map();
+function scheduleWaitPing(id, mode) {
+  clearTimeout(waitPings.get(id));
+  const t = setTimeout(async () => {
+    waitPings.delete(id);
+    try {
+      const me = one("select status, search_mode, ai_chat from users where id = ?", id);
+      if (me?.status !== "search" || (me.search_mode ?? "random") !== mode || me.ai_chat) return;
+      const peak = kyivNow().hm < "20:00" || kyivNow().hm >= "23:30";
+      await send(id, `⏳ Поки ніхто не з’явився — я тримаю тебе в черзі і з’єднаю, щойно хтось прийде.${peak ? "\n🔥 Найбільше людей у клубі — о 21:00, на вечірці." : ""}\n\nА поки:`, waitKb());
+    } catch (err) { if (!isGone(err)) console.error("[bot] wait ping", err.message); }
+  }, WAIT_PING_MS);
+  t.unref?.();
+  waitPings.set(id, t);
 }
 
 async function disconnect(id, mode) {
@@ -2542,6 +2566,7 @@ export async function partyTick(startEvent) {
   await newYearTick(startEvent);
   await yearRecapTick();
   await priceNewsTick();
+  await purgeTick();
   if (hm < PARTY_INVITE || hm >= PARTY_START || partyBusy) return;
   // Запрошення — лише в Ср, Пт, Сб: щоденні сповіщення найчастіше закінчувались блокуванням. Вечірки — щодня.
   if (!PARTY_INVITE_DAYS.includes(kyivWeekday())) return;
@@ -3607,6 +3632,14 @@ export function checkpoint() { db.exec("pragma wal_checkpoint(TRUNCATE)"); }
 
 // 🧹 Видалити тих, хто заблокував бота (за рішенням власника). Перед цим — свіжа копія бази.
 // Платежі, скарги, подарунки й пости на стіні лишаються (історія грошей і модерації).
+// 🧹 Щодня о 05:00 — видаляємо тих, хто заблокував бота: «Ціль 1000» рахує лише живих людей.
+async function purgeTick() {
+  const { day, hm } = kyivNow();
+  if (hm < "05:00" || hm >= "06:00") return;
+  if (!run("insert into party_log (day) values (?) on conflict do nothing", `purge-${day}`).changes) return;
+  try { const r = await purgeBlocked(); console.info(`[bot] чистка заблокованих: ${r.deleted}`); }
+  catch (err) { console.error("[bot] purge", err.message); }
+}
 export async function purgeBlocked() {
   const ids = q("select user_id from blocks where user_id not in (select id from admin)").map((r) => r.user_id);
   if (!ids.length) return { deleted: 0 };
