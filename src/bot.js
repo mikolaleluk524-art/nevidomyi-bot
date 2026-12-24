@@ -2551,12 +2551,19 @@ function kyivWeekday() {
   const wd = new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short" }).format(new Date());
   return ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].indexOf(wd);
 }
+// 🎄 Різдво 25.12: замість п'ятничної теми — різдвяна вечірка на 3 години, з трояндою кожному.
+const CHRISTMAS_DAY = "2026-12-25";
+const CHRISTMAS_THEME = { event: "double_hearts", hours: 3, rose: true, text: "🎄 Різдвяна вечірка в «Невідомому» о 21:00!\nТри години в 🍾 бутилочці подвійні серця ❤️×2, а кожному — 🌹 троянда в подарунок.\nЗустрінь Різдво в теплій компанії ✨", buttons: [[{ text: "🍾 На вечірку", web_app: { url: GAME_URL } }]] };
 let partyBusy = false;
 export async function partyTick(startEvent) {
   const { day, hm } = kyivNow();
-  const theme = PARTY_THEMES[kyivWeekday()] ?? PARTY_THEMES[3];
+  const theme = day === CHRISTMAS_DAY ? CHRISTMAS_THEME : PARTY_THEMES[kyivWeekday()] ?? PARTY_THEMES[3];
   if (hm === PARTY_START && run("insert into party_log (day) values (?) on conflict do nothing", day + ":start").changes) {
-    try { startEvent?.(theme.event); if (theme.event !== "double_hearts") startEvent?.("double_hearts"); } catch (err) { console.error("[bot] party event", err.message); }
+    try {
+      startEvent?.(theme.event, theme.hours ?? 1);
+      if (theme.event !== "double_hearts") startEvent?.("double_hearts");
+      if (theme.rose) startEvent?.("free_rose");
+    } catch (err) { console.error("[bot] party event", err.message); }
   }
   await weeklyTopTick();
   await streakReminderTick();
