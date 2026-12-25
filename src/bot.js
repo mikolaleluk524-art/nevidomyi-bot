@@ -1001,7 +1001,7 @@ async function showInvite(id) {
   const ladder = REF_TIERS.map((t) => `${invites.n >= t.n ? "✅" : "▫️"} ${t.n} друзів — ${t.text}`).join("\n");
   const next = REF_TIERS.find((t) => invites.n < t.n);
   const girls = one("select count(*) as n from friend_bonus where user_id = ?", id)?.n ?? 0;
-  await send(id, `🎁 Супер-реферал\nНадішли другу це посилання:\n${link}\n\nЗа кожного друга — 3 години Premium + 🌹 у грі.\nДруг теж отримує 🌹🌹.\n\n${ladder}\n\nУже запросили: ${invites.n}${next ? `\nДо наступного бонусу: ще ${next.n - invites.n}` : ""}\n\n👭 Приведи подругу: коли подруга, яку ти запросив(ла), сама приведе когось — ти отримаєш ${FRIEND_BONUS_DAYS} день Premium і 🌹×${FRIEND_BONUS_ROSES}.\nБонусів за подруг: ${girls}${contestBlock(id)}`, { inline_keyboard: [[{ text: "📨 Поділитися посиланням", url: share }], [{ text: GROUP_ADD_TEXT, url: GROUP_ADD_URL }]] });
+  await send(id, `🎁 Супер-реферал\nНадішли другу це посилання:\n${link}\n\nЗа кожного друга — 3 години Premium + 🌹 у грі.\nДруг теж отримує 🌹🌹.\n\n${ladder}\n\nУже запросили: ${invites.n}${next ? `\nДо наступного бонусу: ще ${next.n - invites.n}` : ""}\n\n👭 Приведи подругу: коли подруга, яку ти запросив(ла), сама приведе когось — ти отримаєш ${FRIEND_BONUS_DAYS} день Premium і 🌹×${FRIEND_BONUS_ROSES}.\nБонусів за подруг: ${girls}${contestBlock(id)}`, { inline_keyboard: [[{ text: "📨 Поділитися посиланням", url: share }], [{ text: INLINE_BTN_TEXT, switch_inline_query: "" }], [{ text: GROUP_ADD_TEXT, url: GROUP_ADD_URL }]] });
 }
 // ---------- 💌 анонімні зізнання ----------
 // Кожен має посилання ?start=c_<код>. Хто перейде — пише анонімне повідомлення власнику.
@@ -1375,6 +1375,7 @@ export async function showPredict(id, fromFriend = null) {
   await send(id, `${intro}🔮 Твоє передбачення на 2027:\n\n«${L(lang, predictionFor(id))}»\n\nЗавтра — нове 🔮 Надішли друзям — хай дізнаються своє 👇`, { inline_keyboard: [
     [{ text: "📨 Надіслати друзям", url: shareUrl(link, text) }],
     [{ text: "📲 Викласти в сторіз", web_app: { url: `${STORY_URL}?kind=predict` } }],
+    [{ text: INLINE_BTN_TEXT, switch_inline_query: "" }],
   ] });
 }
 
@@ -3451,6 +3452,8 @@ async function onGroupCallback(cq) {
   }
 }
 
+// Кнопка відкриває вибір чату з уже набраним «@бот» — далі людина обирає пляшечку чи передбачення.
+const INLINE_BTN_TEXT = "🍾 Кинути пляшечку в будь-який чат";
 // 🔎 Інлайн-режим: у будь-якому чаті «@бот» → пляшечка, передбачення, анонімне посилання, тест.
 // Працює, коли інлайн увімкнено в @BotFather (/setinline). Кнопки ведуть у бот (мітка ad_inline).
 async function onInlineQuery(iq) {
