@@ -3479,6 +3479,7 @@ async function onInlineQuery(iq) {
     results.push(article("chat", "🔞 Анонімний чат 18+", "Знайомства без імен і номерів", "🔞 Анонімний чат 18+, гра в бутилочку і зізнання — у «Невідомому» 😏", btn("🔞 Відкрити «Невідомий»", adLink)));
   }
   await tg("answerInlineQuery", { inline_query_id: iq.id, results, cache_time: 0, is_personal: true });
+  console.info(`[bot] інлайн: показано ${results.length}`);
 }
 
 export async function handleUpdate(update) {
