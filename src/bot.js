@@ -377,7 +377,13 @@ const kbAgeGrid = (() => {
   return { inline_keyboard: rows };
 })();
 
+// 🏦 kasa.js перехоплює рахунки й повернення, коли підключено спільну касу.
+let kasaHook = null;
+export function setKasaHook(fn) { kasaHook = fn; }
+let kasaActive = () => false;
+export function setKasaActive(fn) { kasaActive = fn; }
 export async function tg(method, body) {
+  if (kasaHook) { const done = await kasaHook(method, body); if (done !== undefined) return done; }
   const res = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -816,9 +822,11 @@ async function showPremium(id) {
   const p = one("select * from users where id = ?", id);
   const until = Number(p?.premium_until ?? 0);
   const when = premiumActive(until) ? `активний до ${new Date(until * 1000).toLocaleString("uk-UA", { timeZone: TZ })}` : "не активний";
-  await send(id, `💎 Premium\nСтатус: ${when}\nПошуків за анкетою: ${p?.search_credits ?? 0}\n\nЩо дає Premium:\n💞 Пошук за віком, статтю і містом\n📷 Фото в анкетах\n💋 Флірт з ШІ: до 400 повідомлень на день замість 30\n\nВипадковий пошук безкоштовний.\nЧат знайомств — за підпискою або разово:\nПідписка — 300⭐ кожні 30 днів\n1 пошук — 1⭐\n1 день — 20⭐\n1 тиждень — 100⭐\n1 місяць — 300⭐\n\nПідписку Telegram продовжує сам, поки не скасуєш у налаштуваннях.\nЗа друга за посиланням — 3 години Premium.`, {
+  const kasa = kasaActive(); // через касу лише разові покупки, без автопродовження
+  const text = `💎 Premium\nСтатус: ${when}\nПошуків за анкетою: ${p?.search_credits ?? 0}\n\nЩо дає Premium:\n💞 Пошук за віком, статтю і містом\n📷 Фото в анкетах\n💋 Флірт з ШІ: до 400 повідомлень на день замість 30\n\nВипадковий пошук безкоштовний.\nЧат знайомств — за підпискою або разово:\nПідписка — 300⭐ кожні 30 днів\n1 пошук — 1⭐\n1 день — 20⭐\n1 тиждень — 100⭐\n1 місяць — 300⭐\n\nПідписку Telegram продовжує сам, поки не скасуєш у налаштуваннях.\nЗа друга за посиланням — 3 години Premium.`;
+  await send(id, kasa ? text.replace("Чат знайомств — за підпискою або разово:\nПідписка — 300⭐ кожні 30 днів\n", "Чат знайомств:\n").replace("Підписку Telegram продовжує сам, поки не скасуєш у налаштуваннях.", "Саме не продовжується.") : text, {
     inline_keyboard: [
-      [{ text: "Підписка на знайомства · 300⭐", callback_data: "buy:sub" }],
+      ...(kasa ? [] : [[{ text: "Підписка на знайомства · 300⭐", callback_data: "buy:sub" }]]),
       [{ text: "1 пошук · 1⭐", callback_data: "buy:search" }],
       [{ text: "1 день · 20⭐", callback_data: "buy:day" }],
       [{ text: "1 тиждень · 100⭐", callback_data: "buy:week" }],
