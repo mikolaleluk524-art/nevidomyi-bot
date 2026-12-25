@@ -239,6 +239,8 @@ async function main() {
   generation += 1;
   beat = Date.now();
   console.info(`[bot] polling @${BOT_USERNAME}`);
+  // Чи ввімкнено інлайн-режим у @BotFather (/setinline) — Telegram каже це в getMe.
+  tg("getMe", {}).then((me) => console.info(`[bot] інлайн-режим: ${me.supports_inline_queries ? "увімкнено" : "вимкнено"}, групи: ${me.can_join_groups ? "так" : "ні"}`)).catch(() => {});
   console.info(`[bot] база ${DB_PATH}`);
   armWatchdog();
   await loop(generation);
