@@ -30,6 +30,7 @@ import { attachBottleGame, gameEvents, gameStats, setGameEvent } from "./game-se
 import { handleGiftUpdate, publishGiftCommand } from "./gifts.js";
 import { setOwnerDispatch, ownerPay } from "./owner.js";
 import { storyRoutes } from "./story.js";
+import { handleKasaUpdate, kasaRoute, startKasa } from "./kasa.js";
 
 const DASHBOARD = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "dashboard.html"), "utf8");
 const BOTTLE_GAME = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "bottle.html"), "utf8");
@@ -68,6 +69,8 @@ function saveOffset() {
 // 👑 Безкоштовні «оплати» власника йдуть тим самим шляхом, що й справжні.
 setOwnerDispatch(async (update) => { if (!(await handleGiftUpdate(update))) await handleUpdate(update); });
 setOwnerPayHook(ownerPay);
+// 🏦 Оплати зі спільної каси теж.
+startKasa(async (update) => { if (!(await handleGiftUpdate(update))) await handleUpdate(update); });
 
 async function loop(gen) {
   while (generation === gen) {
@@ -81,7 +84,7 @@ async function loop(gen) {
       for (const update of updates) {
         try {
           // Подарунки (оплата зірками, /gift) обробляє gifts.js, решту — bot.js.
-          if (!(await handleGiftUpdate(update))) await handleUpdate(update);
+          if (!(await handleKasaUpdate(update)) && !(await handleGiftUpdate(update))) await handleUpdate(update);
           offset = update.update_id + 1;
           saveOffset();
         } catch (err) {
@@ -123,6 +126,8 @@ function listen() {
       res.end();
       return;
     }
+
+    if (req.url === "/kasa" && req.method === "POST") { kasaRoute(req, res); return; }
 
     if (req.url === "/bottle.html" || req.url === "/bottle" || req.url.startsWith("/bottle.html?")) {
       res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });

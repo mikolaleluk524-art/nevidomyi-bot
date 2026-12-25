@@ -298,6 +298,7 @@ const I18N = { ru: {}, en: {} };
   ["🎁 Подарунок для {0}", "🎁 Подарок для {0}", "🎁 Gift for {0}"],
   ["💌 Разом із подарунком {0} отримає запрошення побути з тобою наодинці. Подарунок дає ❤ (у кого найбільше — той носить 👑) і видно на аватарці. Оплата зірками Telegram.", "💌 Вместе с подарком {0} получит приглашение побыть с тобой наедине. Подарок даёт ❤ (у кого больше всех — тот носит 👑) и виден на аватарке. Оплата звёздами Telegram.", "💌 Along with the gift, {0} gets an invitation to be alone with you. A gift gives ❤ (whoever has the most wears 👑) and shows on their avatar. Paid with Telegram Stars."],
   ["Готую оплату...", "Готовлю оплату...", "Preparing payment..."],
+  ["Оплати в касі й повертайся до столу", "Оплати в кассе и возвращайся к столу", "Pay at the cash desk and come back to the table"],
   ["Зачекай, поки хтось сяде за стіл. Подарувати можна будь-кому з гравців.", "Подожди, пока кто-то сядет за стол. Подарить можно любому из игроков.", "Wait until someone joins the table. You can gift any player."],
   ["🎁 Кому подарувати?", "🎁 Кому подарить?", "🎁 Who gets the gift?"],
   ["Обери гравця за столом.", "Выбери игрока за столом.", "Pick a player at the table."],
@@ -971,7 +972,10 @@ function handle(m) {
     addFeed(m.text);
   } else if (m.type === "invoice") {
     if (m.link === "owner:paid") addFeed(T("👑 Безкоштовно для власника"), true);
-    else if (tg && tg.openInvoice) {
+    else if (tg && tg.openTelegramLink && m.link.includes("kasa_zirok_ua_bot")) {
+      addFeed(T("Оплати в касі й повертайся до столу"), false);
+      tg.openTelegramLink(m.link);
+    } else if (tg && tg.openInvoice) {
       tg.openInvoice(m.link, (st) => addFeed(T(st === "paid" ? "✅ Оплачено, подарунок летить" : st === "cancelled" ? "Оплату скасовано" : "Оплата не пройшла"), st === "paid"));
     } else addFeed(T("Відкрий гру з Telegram, щоб оплатити."));
   } else if (m.type === "error") {
