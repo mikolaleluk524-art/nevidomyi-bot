@@ -37,6 +37,7 @@ const TZ = "Europe/Kiev"; // працює в усіх версіях ICU
 export const DB_PATH = join(process.env.DATA_DIR || dirname(fileURLToPath(import.meta.url)), "nevidomyi.sqlite");
 
 const BTN = {
+  club: "🌃 Зали клубу",
   game: "🍾 Гра в бутилочку",
   search: "🔍 Знайти співрозмовника",
   next: "⏭ Наступний",
@@ -70,6 +71,7 @@ const BTN = {
 };
 
 const ACTIONS = {
+  [BTN.club]: "club",
   [BTN.game]: "game",
   [BTN.search]: "search",
   [BTN.next]: "next",
@@ -355,7 +357,7 @@ const kb = (rows) => ({ keyboard: rows.map((r) => r.map((text) => ({ text }))), 
 // Бот відповідає інлайн-кнопкою, яка працює.
 // Меню за статистикою кнопок (23.12): спершу живі люди — гра, пошук, «Поцілую · Побачення · Пропущу».
 // Тест сумісності й налаштування — у профілі; «Запросити друзів» ще й після кожного діалогу.
-const lobbyKb = () => kb([[BTN.game], [BTN.search], [BTN.kdp], ...(kyivDay() < CARD_END ? [[BTN.card]] : []), [BTN.flirt, BTN.confess], [BTN.santa, BTN.predict], [BTN.spin, BTN.premium], [BTN.profile, BTN.invite]]);
+const lobbyKb = () => kb([[BTN.club], [BTN.game], [BTN.search], [BTN.kdp], ...(kyivDay() < CARD_END ? [[BTN.card]] : []), [BTN.flirt, BTN.confess], [BTN.santa, BTN.predict], [BTN.spin, BTN.premium], [BTN.profile, BTN.invite]]);
 const chatKb = () => kb([[BTN.next, BTN.stop], [BTN.gift, BTN.reveal], [BTN.report]]);
 const searchKb = () => kb([[BTN.cancel], [BTN.game]]);
 function menuFor(id) {
@@ -574,7 +576,7 @@ async function onboardAge(id, text) {
   }
   run("update users set adult = 1, profile_age = ?, pending = null, status = case when status = 'new' then 'lobby' else status end where id = ?", n, id);
   await rewardInvite(id);
-  await showLobby(id, "Готово! 🎉\n\n🍾 Гра в бутилочку — спільна гра із завданнями й подарунками.\n🔍 Знайти співрозмовника — анонімний чат один на один.\n💌 Анонімні зізнання — твоє посилання, за яким тобі пишуть анонімно.");
+  await showLobby(id, "🕶 Охоронець киває: проходь, ти в клубі.\n\n🍾 Гра в бутилочку — спільна гра із завданнями й подарунками.\n🔍 Знайти співрозмовника — анонімний чат один на один.\n💌 Анонімні зізнання — твоє посилання, за яким тобі пишуть анонімно.");
   // Прийшов з групи, щоб написати анонімно в чат, — одразу даємо написати.
   if (one("select gconf_to from users where id = ? and gconf_at > ?", id, nowSec() - 3600)?.gconf_to) return askGroupConfess(id);
   // Прийшов за посиланням зізнань — одразу даємо написати.
@@ -630,6 +632,23 @@ async function showLobby(chatId, lead) {
   }
   await send(chatId, text, menuFor(chatId));
 }
+
+// 🌃 Клуб зсередини: ті самі функції, але як зали. Кожна кнопка веде туди, де це вже працює.
+async function showClub(id) {
+  const me = one("select adult, banned from users where id = ?", id);
+  if (me?.banned) return send(id, "Доступ до бота обмежено.");
+  if (!me?.adult) return showAge(id);
+  await send(id, "🌃 Клуб «Невідомий»\n\nТут ніхто не питає імені. Куди підеш?", { inline_keyboard: [
+    [{ text: "🍾 Столик із пляшечкою", web_app: { url: GAME_URL } }],
+    [{ text: "🕶 Кабінка на двох: чат без імен", callback_data: "club:search" }],
+    [{ text: "🍸 Бар: флірт з ШІ", callback_data: "club:flirt" }, { text: "💃 Танцпол: хто з ким", callback_data: "club:kdp" }],
+    [{ text: "💌 Скринька таємниць", callback_data: "club:confess" }, { text: "🧱 Стіна зізнань", callback_data: "club:wall" }],
+    [{ text: "🔮 Ворожка", callback_data: "club:predict" }, { text: "🎰 Автомат дня", callback_data: "club:spin" }],
+    [{ text: "👑 VIP-зала: Premium", callback_data: "club:premium" }],
+    [{ text: "🏙 Вийти на площу: чат City 18+", url: "https://t.me/na_kuhni_chat" }],
+  ] });
+}
+const CLUB_ROOMS = new Set(["search", "flirt", "kdp", "confess", "wall", "predict", "spin", "premium"]);
 
 async function sendMatch(to, body, bytes, premium) {
   if (bytes?.length && premium) {
@@ -1404,6 +1423,8 @@ const santaRevealOpen = () => { const { day, hm } = kyivNow(); return day > SANT
 const SANTA_BOT_BTN = { text: "🎁 Санта для своєї компанії", url: "https://t.me/taiemnyi_santa_ua_bot" };
 const QR_BOT_BTN = { text: "🔳 QR-код за секунду", url: "https://t.me/qr_za_sekundu_bot" };
 const CARDS_BOT_BTN = { text: "🖼 Листівка з картинкою", url: "https://t.me/lystivky_ua_bot?start=nevidomyi" };
+// Чат знайомств 18+: живі люди, ігри, анкети. Показуємо лише дорослим, після розмови.
+const KITCHEN_BTN = { text: "🏙 Вийти на площу: чат City 18+", url: "https://t.me/na_kuhni_chat" };
 function santaShareKb(id) {
   const code0 = one("select invite_code from users where id = ?", id)?.invite_code ?? "";
   const link = `https://t.me/${BOT_USERNAME}?start=s_${code0}`;
@@ -1907,6 +1928,7 @@ async function offerBack(id) {
   await send(id, "Як тобі співрозмовник? Якщо симпатія взаємна — я відкрию чат знову 😉", { inline_keyboard: [
     [{ text: "❤️ Сподобався", callback_data: `like:y:${tok}` }, { text: "👋 Не дуже", callback_data: `like:n:${tok}` }],
     [{ text: `↩️ Повернути співрозмовника · ${BACK_STARS}⭐`, callback_data: "back" }],
+    [KITCHEN_BTN],
     [{ text: BTN.invite, callback_data: "menu:invite" }],
   ] });
 }
@@ -2984,6 +3006,7 @@ async function setLanguage(id, lang, queryId) {
 async function onCommand(chatId, id, name, args, from) {
   if (name === "language" || name === "lang") { ensure(id, from); return showLanguage(chatId); }
   if (name === "settings") { ensure(id, from); return showSettings(id); }
+  if (name === "club") { ensure(id, from); return showClub(id); }
   if (name === "reveal") { ensure(id, from); return askReveal(id); }
   if (name === "game") return send(chatId, "🍾 Запустити спільну гру:", { inline_keyboard: [[{ text: "ВІДКРИТИ ГРУ", web_app: { url: GAME_URL } }]] });
   run("update users set pending = null where id = ? and pending is not null", id);
@@ -2991,6 +3014,14 @@ async function onCommand(chatId, id, name, args, from) {
   if (name === "myid") return send(chatId, `Твій ID: ${id}`);
   if (name === "stopnews") { run("insert into optout (id) values (?) on conflict (id) do nothing", id); return send(chatId, "✅ Ти відписався від новин бота."); }
   if (name === "startnews") { run("delete from optout where id = ?", id); return send(chatId, "✅ Ти знову підписаний на новини бота."); }
+  // Другий акаунт власника: /addowner <номер>, лише від чинного власника. Іншим бот про команду не каже.
+  if (name === "addowner" && isAdmin(id)) {
+    const who = args.trim();
+    if (!/^\d{5,15}$/.test(who)) return send(chatId, "Формат: /addowner номер");
+    if (!one("select 1 as x from users where id = ?", who)) return send(chatId, "Спершу зайди в бот з того акаунта й натисни «Старт».");
+    run("insert into admin (id) values (?) on conflict do nothing", who);
+    return send(chatId, "✅ Додано. Цей акаунт має ті самі права.");
+  }
   if (name === "claim") {
     // Одноразовий код з адмінки (/admin/owner, діє годину) або CLAIM_CODE зі змінних середовища.
     const typed = args.trim();
@@ -3648,6 +3679,11 @@ export async function handleUpdate(update) {
       else if (data === "spin") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await spinJackpot(id); }
       else if (data === "find:speed") { await tg("answerCallbackQuery", { callback_query_id: queryId }); await enqueue(id, "speed"); }
       else if (data === "back") { await tg("answerCallbackQuery", { callback_query_id: queryId }); ensure(id, from); await askBack(id); }
+      else if (data.startsWith("club:")) {
+        await tg("answerCallbackQuery", { callback_query_id: queryId });
+        const room = data.slice(5);
+        if (CLUB_ROOMS.has(room)) { ensure(id, from); await onCommand(id, id, room, "", from); }
+      }
       else if (data.startsWith("menu:")) {
         await tg("answerCallbackQuery", { callback_query_id: queryId });
         const item = data.slice(5);
@@ -3718,7 +3754,7 @@ export async function handleUpdate(update) {
 }
 
 const COMMANDS = [
-  ["start", "Почати"], ["game", "Гра в бутилочку"], ["search", "Знайти співрозмовника"], ["next", "Наступний співрозмовник"],
+  ["start", "Почати"], ["club", "Зали клубу"], ["game", "Гра в бутилочку"], ["search", "Знайти співрозмовника"], ["next", "Наступний співрозмовник"],
   ["stop", "Завершити діалог"], ["profile", "Мій профіль"], ["form", "Заповнити анкету"], ["photo", "Завантажити фото"],
   ["premium", "Premium"], ["confess", "Анонімні зізнання"], ["wall", "Стіна зізнань"], ["question", "Питання дня"], ["top", "Рейтинг сезону"], ["spin", "Джекпот дня"], ["test", "Тест сумісності"], ["me", "Що про мене думають"], ["tod", "Правда чи дія"], ["predict", "Передбачення на 2027"], ["santa", "Таємний Санта"], ["kiss", "Поцілую · Побачення · Пропущу"], ["card", "Новорічна листівка"], ["year", "Мій 2026"], ["likes", "Хто мене вподобав"], ["invite", "Запросити друзів"], ["report", "Поскаржитись"], ["rules", "Правила"], ["help", "Допомога"],
   ["settings", "Налаштування"], ["language", "Змінити мову"], ["myid", "Мій Telegram ID"], ["stopnews", "Відписатись від новин"], ["startnews", "Знову отримувати новини"],
