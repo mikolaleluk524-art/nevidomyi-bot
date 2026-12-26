@@ -271,6 +271,7 @@ function openDatabase() {
   next.exec("create table if not exists group_players (chat_id text not null, user_id text not null, name text not null, at integer not null, primary key (chat_id, user_id))");
   next.exec("create table if not exists group_pair (chat_id text not null, day text not null, a text not null, b text not null, primary key (chat_id, day))");
   next.exec("create table if not exists groups (chat_id text primary key, code text not null unique, title text, at integer not null, lang text)");
+  if (!next.prepare("pragma table_info(groups)").all().some((c) => c.name === "hot")) next.exec("alter table groups add column hot integer not null default 0");
   next.exec("create table if not exists group_msgs (chat_id text not null, user_id text not null, at integer not null)");
   if (!next.prepare("pragma table_info(users)").all().some((c) => c.name === "gconf_to")) next.exec("alter table users add column gconf_to text; alter table users add column gconf_at integer");
   next.exec("create table if not exists spins (user_id text not null, day text not null, value integer not null, created_at integer not null, primary key (user_id, day))");
@@ -3392,7 +3393,7 @@ function bottleText(n) { return `🍾 Пляшечка в чаті!\nТисни 
 const bottleKb = (chat) => ({ inline_keyboard: [[{ text: "🙋 Я в грі", callback_data: "gb:join" }, { text: "🍾 Крутити", callback_data: "gb:spin" }], [{ text: "💘 Пара дня", callback_data: "gb:para" }], [anonBtn(chat)], GROUP_LINK_BTN()] });
 async function groupWelcome(chat, lang) {
   const chatId = chat.id;
-  await groupSend(chatId, lang, "👋 Привіт! Я «Невідомий» — граю з вашим чатом.\n\n🍾 /bottle — пляшечка: кому випаде поцілунок\n💘 /para — пара дня в чаті\n💌 /anon — анонімне повідомлення в чат\n\n🔞 Анонімний чат і знайомства — у мене в особистих.", bottleKb(chat));
+  await groupSend(chatId, lang, "👋 Привіт! Я «Невідомий» — граю з вашим чатом.\n\n🍾 /bottle — пляшечка: кому випаде поцілунок\n💘 /para — пара дня в чаті\n💌 /anon — анонімне повідомлення в чат\n🔥 /hot — правда чи дія 18+ (вмикає адмін)\n\n🔞 Анонімний чат і знайомства — у мене в особистих.", bottleKb(chat));
 }
 async function groupPara(chat, lang) {
   const chatId = chat.id;
@@ -3429,6 +3430,12 @@ async function onGroupMessage(message) {
     return groupSend(chatId, lang, bottleText(groupPlayers(chatId).length), bottleKb(chat));
   }
   if (["para", "pair", "couple"].includes(cmd)) return groupPara(chat, lang);
+  if (["hot", "flirt", "truth", "dare", "pd"].includes(cmd)) return groupHot(chat, lang, message.from);
+  if (cmd === "hot_off") {
+    if (!(await isGroupAdmin(chatId, message.from?.id))) return groupSend(chatId, lang, "Вимкнути може лише адмін чату.");
+    run("update groups set hot = 0 where chat_id = ?", String(chatId));
+    return groupSend(chatId, lang, "🔥 Гру 18+ у цьому чаті вимкнено. Увімкнути знову: /hot");
+  }
   if (["anon", "confess", "ask"].includes(cmd)) return groupSend(chatId, lang, "💌 Хочеш сказати щось анонімно?\nТисни кнопку — бот опублікує повідомлення тут без твого імені 🤫", { inline_keyboard: [[anonBtn(chat)], GROUP_LINK_BTN()] });
   return groupWelcome(chat, lang);
 }
@@ -3458,6 +3465,80 @@ async function onGroupCallback(cq) {
     const act = GROUP_ACTIONS[Math.floor(Math.random() * GROUP_ACTIONS.length)];
     await groupSend(chatId, lang, `🍾 ${groupName(cq.from)} крутить пляшечку… вона зупиняється на ${target.name}!\n${act}`, bottleKb(chat));
   }
+}
+
+// 🔥 «Правда чи дія 18+» для дорослих чатів. Вмикає лише адмін групи (/hot → «Увімкнути»), вимикає /hot_off.
+// Відверто, але без порнографії: флірт, зізнання, голосові й селфі — без оголеного.
+const HOT_TRUTHS = [
+  "Що в протилежній статі заводить тебе найбільше?", "Коли востаннє ти фліртував(ла) з кимось і чим усе закінчилось?",
+  "Хто з цього чату здається тобі найсексуальнішим?", "Найсміливіше місце, де ти цілувався(лась)?",
+  "Яка твоя найгарячіша фантазія, про яку можна розповісти вголос?", "Що ти робиш, коли хочеш сподобатись?",
+  "Яку частину тіла в партнері ти помічаєш першою?", "Найпалкіше повідомлення, яке ти колись надсилав(ла)?",
+  "Ти більше любиш спокушати чи щоб спокушали тебе?", "Опиши ідеальне побачення, яке закінчується поцілунком.",
+  "Чи був у тебе роман, про який ніхто не знав?", "Що тебе одразу відштовхує на першому побаченні?",
+  "Ти коли-небудь закохувався(лась) у друга чи подругу?", "Яка твоя найбільша слабкість у флірті?",
+  "Що в одязі на іншій людині зводить тебе з розуму?", "Скільки разів на тиждень ти думаєш про когось із цього чату? 😏",
+  "Твій найгарячіший сон, який ти пам'ятаєш?", "Що ти шепотів(ла) б на вушко людині, яка тобі подобається?",
+  "Ти ревнивий(а)? Чесно.", "Найбожевільніше, що ти робив(ла) заради кохання?",
+];
+const HOT_DARES = [
+  "Запиши голосове найспокусливішим голосом: «Привіт, я скучив(ла)…»", "Зроби комплімент людині вище в чаті так, щоб вона почервоніла.",
+  "Надішли селфі з найзвабливішим поглядом (без оголеного 😉).", "Опиши свій ідеальний поцілунок трьома смайликами.",
+  "Напиши гравцеві, який крутив, що б ти зробив(ла) на вашому першому побаченні.", "Запиши голосове з повільним «мур-р-р» 🐾",
+  "Признайся в симпатії комусь у чаті — можна жартома.", "Надішли емодзі, що описує твій настрій на ніч.",
+  "Напиши фліртовий вірш з двох рядків для людини вище в чаті.", "Розкажи, що на тобі зараз одягнено, одним реченням 😏",
+  "Обери в чаті людину, з якою пішов(ла) б на побачення, і поясни чому.", "Запиши голосове: шепіт на вушко, 5 секунд.",
+  "Надішли фото своєї улюбленої речі в спальні.", "Напиши найгарячіший підкат, який знаєш.",
+  "Постав ❤️ на 3 останні повідомлення людини, яка тобі подобається.", "Наступні 5 хвилин звертайся до всіх «сонечко» 😘",
+  "Опиши себе в ліжку одним словом. Без пояснень 😈", "Дай віртуальний поцілунок — опиши куди 💋",
+  "Запиши голосове, як ти кажеш «добраніч» коханій людині.", "Напиши, кого з чату ти запросив(ла) б на танець і що ввімкнув(ла) б.",
+];
+const pick = (list) => list[Math.floor(Math.random() * list.length)];
+const hotOn = (chatId) => Boolean(one("select hot from groups where chat_id = ?", String(chatId))?.hot);
+const hotKb = (chat) => ({ inline_keyboard: [[{ text: "🙋 Я в грі", callback_data: "gb:join" }, { text: "🔥 Крутити", callback_data: "gh:spin" }], GROUP_LINK_BTN()] });
+async function isGroupAdmin(chatId, userId) {
+  try { const m = await tg("getChatMember", { chat_id: chatId, user_id: Number(userId) }); return ["creator", "administrator"].includes(m?.status); } catch { return false; }
+}
+async function groupHot(chat, lang, from) {
+  groupCode(chat);
+  if (from && !from.is_bot) groupJoin(chat.id, from);
+  if (!hotOn(chat.id)) return groupSend(chat.id, lang, "🔥 «Правда чи дія 18+» — відверта гра для дорослих.\nВмикає лише адмін чату.", { inline_keyboard: [[{ text: "🔞 Увімкнути (адмін)", callback_data: "gh:on" }]] });
+  await groupSend(chat.id, lang, `🔥 Правда чи дія 18+\nТисни «🙋 Я в грі», а потім «🔥 Крутити».\nГравців: ${groupPlayers(chat.id).length}`, hotKb(chat));
+}
+async function onHotCallback(cq) {
+  const chat = cq.message?.chat;
+  const lang = groupLang(cq.from);
+  const answer = (text, alert = false) => tg("answerCallbackQuery", { callback_query_id: cq.id, ...(text ? { text: L(lang, text), show_alert: alert } : {}) }).catch(() => {});
+  if (!chat?.id || chat.type === "private") return answer("Ця кнопка працює в груповому чаті.");
+  const [, action, who] = cq.data.split(":");
+  if (action === "on") {
+    if (!(await isGroupAdmin(chat.id, cq.from.id))) return answer("Увімкнути може лише адмін чату.", true);
+    groupCode(chat);
+    run("update groups set hot = 1 where chat_id = ?", String(chat.id));
+    console.info("[bot] 18+ гра увімкнена в групі");
+    await answer("🔥 Увімкнено!");
+    return groupHot(chat, lang, cq.from);
+  }
+  if (!hotOn(chat.id)) return answer("Гру 18+ у цьому чаті вимкнено.", true);
+  if (action === "spin") {
+    groupJoin(chat.id, cq.from);
+    const last = groupSpinAt.get(String(chat.id)) ?? 0;
+    if (Date.now() - last < 4000) return answer("Пляшечка ще крутиться… 🍾");
+    const others = groupPlayers(chat.id).filter((p) => p.user_id !== String(cq.from.id));
+    if (!others.length) return answer("Потрібно хоча б 2 гравці — нехай ще хтось натисне «🙋 Я в грі».", true);
+    groupSpinAt.set(String(chat.id), Date.now());
+    await answer();
+    const target = pick(others);
+    return groupSend(chat.id, lang, `🔥 ${groupName(cq.from)} крутить пляшечку… вона зупиняється на ${target.name}!\n${target.name}, правда чи дія?`, { inline_keyboard: [[{ text: "🗣 Правда", callback_data: `gh:t:${target.user_id}` }, { text: "😈 Дія", callback_data: `gh:d:${target.user_id}` }]] });
+  }
+  if (action === "t" || action === "d") {
+    if (String(cq.from.id) !== who) return answer("Обирає той, на кому зупинилась пляшечка 😏", true);
+    await answer();
+    try { await tg("editMessageReplyMarkup", { chat_id: chat.id, message_id: cq.message.message_id, reply_markup: { inline_keyboard: [] } }); } catch {}
+    const task = action === "t" ? `🗣 Правда для ${groupName(cq.from)}:\n${pick(HOT_TRUTHS)}` : `😈 Дія для ${groupName(cq.from)}:\n${pick(HOT_DARES)}`;
+    return groupSend(chat.id, lang, task, hotKb(chat));
+  }
+  return answer();
 }
 
 // Кнопка відкриває вибір чату з уже набраним «@бот» — далі людина обирає пляшечку чи передбачення.
@@ -3516,6 +3597,7 @@ export async function handleUpdate(update) {
     const data = update.callback_query.data ?? "";
     const queryId = update.callback_query.id;
     if (data === "gconf:more") { try { await tg("answerCallbackQuery", { callback_query_id: queryId }); await askGroupConfess(id); } catch (err) { console.error("[bot] gconf", err.message); } return; }
+    if (data.startsWith("gh:")) { try { await onHotCallback(update.callback_query); } catch (err) { console.error("[bot] hot cb", err.message); } return; }
     if (data.startsWith("gb:")) { try { await onGroupCallback(update.callback_query); } catch (err) { console.error("[bot] group cb", err.message); } return; }
     try {
       if (data === "age:yes") await onAge(id, true, queryId);
@@ -3666,7 +3748,7 @@ export async function publishCommands() {
     const scope = lang === "uk" ? {} : { language_code: lang };
     await tg("setMyCommands", { commands: commandList(lang), ...scope });
     // У групах — лише групові ігри.
-    await tg("setMyCommands", { commands: [{ command: "bottle", description: L(lang, "🍾 Пляшечка для чату") }, { command: "para", description: L(lang, "💘 Пара дня") }, { command: "anon", description: L(lang, "💌 Анонімно в чат") }], scope: { type: "all_group_chats" }, ...(lang === "uk" ? {} : { language_code: lang }) }).catch((err) => console.error("[bot] group commands", err.message));
+    await tg("setMyCommands", { commands: [{ command: "bottle", description: L(lang, "🍾 Пляшечка для чату") }, { command: "para", description: L(lang, "💘 Пара дня") }, { command: "anon", description: L(lang, "💌 Анонімно в чат") }, { command: "hot", description: L(lang, "🔥 Правда чи дія 18+") }], scope: { type: "all_group_chats" }, ...(lang === "uk" ? {} : { language_code: lang }) }).catch((err) => console.error("[bot] group commands", err.message));
     await tg("setMyShortDescription", { short_description: ABOUT[lang].short, ...scope }).catch((err) => console.error("[bot] short description", err.message));
     await tg("setMyDescription", { description: ABOUT[lang].long, ...scope }).catch((err) => console.error("[bot] description", err.message));
     // Telegram дозволяє змінювати ім'я нечасто — помилку «Too Many Requests» просто пропускаємо.
