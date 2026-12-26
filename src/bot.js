@@ -1404,6 +1404,8 @@ const santaRevealOpen = () => { const { day, hm } = kyivNow(); return day > SANT
 const SANTA_BOT_BTN = { text: "🎁 Санта для своєї компанії", url: "https://t.me/taiemnyi_santa_ua_bot" };
 const QR_BOT_BTN = { text: "🔳 QR-код за секунду", url: "https://t.me/qr_za_sekundu_bot" };
 const CARDS_BOT_BTN = { text: "🖼 Листівка з картинкою", url: "https://t.me/lystivky_ua_bot?start=nevidomyi" };
+// Чат знайомств 18+: живі люди, ігри, анкети. Показуємо лише дорослим, після розмови.
+const KITCHEN_BTN = { text: "☕ Чат знайомств «На кухні» 18+", url: "https://t.me/na_kuhni_chat" };
 function santaShareKb(id) {
   const code0 = one("select invite_code from users where id = ?", id)?.invite_code ?? "";
   const link = `https://t.me/${BOT_USERNAME}?start=s_${code0}`;
@@ -1907,6 +1909,7 @@ async function offerBack(id) {
   await send(id, "Як тобі співрозмовник? Якщо симпатія взаємна — я відкрию чат знову 😉", { inline_keyboard: [
     [{ text: "❤️ Сподобався", callback_data: `like:y:${tok}` }, { text: "👋 Не дуже", callback_data: `like:n:${tok}` }],
     [{ text: `↩️ Повернути співрозмовника · ${BACK_STARS}⭐`, callback_data: "back" }],
+    [KITCHEN_BTN],
     [{ text: BTN.invite, callback_data: "menu:invite" }],
   ] });
 }
