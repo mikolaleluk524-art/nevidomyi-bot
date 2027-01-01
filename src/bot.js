@@ -613,15 +613,16 @@ async function onSubAdmin(chatId, args) {
   else if (what === "add") {
     if (!/^[a-z][a-z0-9_]{3,31}$/.test(name)) return send(chatId, "Формат: /pidpyska add @канал Назва");
     const isBot = name.endsWith("bot");
-    let title = rest.join(" ").slice(0, 40);
+    let title = rest.join(" ").slice(0, 40), group = false;
     if (!isBot) {
       // Без прав адміна бот не бачить підписників, тож одразу пробуємо.
       try {
         const chat = await tg("getChat", { chat_id: `@${name}` });
         title ||= String(chat.title ?? name).slice(0, 40);
+        group = chat.type === "supergroup";
         const self = await tg("getChatMember", { chat_id: `@${name}`, user_id: Number(String(BOT_TOKEN).split(":")[0]) });
         if (self.status !== "administrator") throw new Error("not admin");
-      } catch { return send(chatId, `Не бачу підписників @${name}. Спершу зроби мене там адміном.`); }
+      } catch { if (!group) return send(chatId, `Не бачу підписників @${name}. Спершу зроби мене там адміном.`); }
     }
     run("insert into must_sub (name, title, is_bot, pos) values (?, ?, ?, (select coalesce(max(pos), 0) + 1 from must_sub)) on conflict (name) do update set title = excluded.title", name, title || name, isBot ? 1 : 0);
     run("delete from must_sub_ok");
@@ -3500,6 +3501,8 @@ async function groupPara(chat, lang) {
 async function onGroupMessage(message) {
   const chat = message.chat;
   const chatId = chat.id;
+  // Чат з обов'язкової підписки: бот там лише бачить учасників і завжди мовчить (ні вітання, ні ігор, ні 18+).
+  if (chat.username && one("select 1 as x from must_sub where name = ?", chat.username.toLowerCase())) return;
   const lang = groupLang(message.from);
   // Мова чату — за тим, хто останнім кликав бота командою: нею підписуємо анонімні повідомлення.
   if (message.from && !message.from.is_bot) { groupCode(chat); run("update groups set lang = ? where chat_id = ?", lang, String(chatId)); }
