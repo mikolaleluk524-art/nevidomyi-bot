@@ -183,6 +183,9 @@ const SCHEMA = `
   );
   create table if not exists optout (id text primary key);
   create table if not exists admin (id text primary key);
+  create table if not exists must_sub (name text primary key, title text not null, is_bot integer not null default 0, pos integer not null);
+  create table if not exists must_sub_conf (k text primary key, v integer not null);
+  create table if not exists must_sub_ok (user_id text primary key, at integer not null);
   create table if not exists updates (id integer primary key);
   create table if not exists requests (
     id text primary key,
@@ -549,6 +552,82 @@ function ensure(id, from) {
 function isAdmin(id) {
   if (ADMIN_ID && String(ADMIN_ID) === id) return true;
   return Boolean(one("select id from admin where id = ?", id));
+}
+
+// 📌 Обов'язкова підписка. Список і вмикач — лише у власника (/pidpyska), поки вимкнено — нічого не змінюється.
+// Не зупиняє: розмову, що вже йде, оплату, скаргу, правила, допомогу, мову, відписку; людей із Premium; власників.
+// Ботів Telegram перевіряти не дає — для них лише кнопка. Якщо перевірка ламається, людину пускаємо.
+const SUB_FREE = new Set(["stop", "report", "rules", "help", "language", "lang", "stopnews", "startnews", "myid", "premium", "claim", "addowner", "pidpyska"]);
+const SUB_FRESH = 24 * 3600;
+const subStart = new Map();
+const subOn = () => Boolean(one("select v from must_sub_conf where k = 'on'")?.v);
+const subList = () => q("select name, title, is_bot from must_sub order by pos");
+async function subMissing(id) {
+  const missing = [];
+  for (const c of subList()) {
+    if (c.is_bot) continue;
+    try {
+      const m = await tg("getChatMember", { chat_id: `@${c.name}`, user_id: Number(id) });
+      if (m.status === "left" || m.status === "kicked" || (m.status === "restricted" && !m.is_member)) missing.push(c);
+    } catch (err) { console.error("[bot] must_sub", c.name, err.message); }
+  }
+  return missing;
+}
+async function askSub(id, missing) {
+  const rows = [...missing, ...subList().filter((c) => c.is_bot)].map((c) => [{ text: `${c.is_bot ? "🤖" : "📢"} ${c.title}`, url: `https://t.me/${c.name}` }]);
+  rows.push([{ text: "✅ Я підписався", callback_data: "sub:check" }]);
+  await send(id, "📌 Щоб користуватись ботом, підпишись на наших партнерів 👇\n\nПотім натисни «Я підписався».", { inline_keyboard: rows });
+}
+// true — далі не пускаємо (людині вже показано, що робити).
+async function subGate(id, update) {
+  if (!subOn() || isAdmin(id)) return false;
+  const cb = update.callback_query, msg = update.message;
+  if ((cb?.message?.chat ?? msg?.chat)?.type !== "private" || msg?.successful_payment) return false;
+  const me = one("select adult, banned, status, premium_until from users where id = ?", id);
+  if (!me?.adult || me.banned || me.status === "chat" || premiumActive(me.premium_until)) return false;
+  const checking = cb?.data === "sub:check";
+  if (cb && !checking && /^(age:|agen:|gender:|lang:|buy:|menu:(lang|rules|help|news|premium))/.test(cb.data ?? "")) return false;
+  const text = (msg?.text ?? "").trim();
+  const cmd = /^\/([a-z_]+)/i.exec(text)?.[1]?.toLowerCase();
+  if (cmd && SUB_FREE.has(cmd)) return false;
+  if (!checking && Number(one("select at from must_sub_ok where user_id = ?", id)?.at ?? 0) > nowSec() - SUB_FRESH) return false;
+  const missing = await subMissing(id);
+  if (!missing.length) {
+    run("insert into must_sub_ok (user_id, at) values (?, ?) on conflict (user_id) do update set at = excluded.at", id, nowSec());
+    return false;
+  }
+  if (cb) await tg("answerCallbackQuery", { callback_query_id: cb.id, ...(checking ? { text: tr(id, "Ще не бачу підписки 🙈"), show_alert: true } : {}) }).catch(() => {});
+  // Прийшов за посиланням — після підписки відкриємо саме те, за чим ішов.
+  if (cmd === "start" && text.includes(" ")) { if (subStart.size > 5000) subStart.clear(); subStart.set(id, text.slice(text.indexOf(" ") + 1)); }
+  if (!checking) await askSub(id, missing);
+  return true;
+}
+async function onSubAdmin(chatId, args) {
+  const [what = "", raw = "", ...rest] = args.trim().split(/\s+/);
+  const name = raw.replace(/^(https?:\/\/)?(t\.me\/)?@?/i, "").toLowerCase();
+  if (what === "on") {
+    if (!subList().length) return send(chatId, "Список порожній. Спершу додай канал.");
+    run("insert into must_sub_conf (k, v) values ('on', 1) on conflict (k) do update set v = 1");
+  } else if (what === "off") run("insert into must_sub_conf (k, v) values ('on', 0) on conflict (k) do update set v = 0");
+  else if (what === "del") { run("delete from must_sub where name = ?", name); if (!subList().length) run("delete from must_sub_conf"); }
+  else if (what === "add") {
+    if (!/^[a-z][a-z0-9_]{3,31}$/.test(name)) return send(chatId, "Формат: /pidpyska add @канал Назва");
+    const isBot = name.endsWith("bot");
+    let title = rest.join(" ").slice(0, 40);
+    if (!isBot) {
+      // Без прав адміна бот не бачить підписників, тож одразу пробуємо.
+      try {
+        const chat = await tg("getChat", { chat_id: `@${name}` });
+        title ||= String(chat.title ?? name).slice(0, 40);
+        const self = await tg("getChatMember", { chat_id: `@${name}`, user_id: Number(String(BOT_TOKEN).split(":")[0]) });
+        if (self.status !== "administrator") throw new Error("not admin");
+      } catch { return send(chatId, `Не бачу підписників @${name}. Спершу зроби мене там адміном.`); }
+    }
+    run("insert into must_sub (name, title, is_bot, pos) values (?, ?, ?, (select coalesce(max(pos), 0) + 1 from must_sub)) on conflict (name) do update set title = excluded.title", name, title || name, isBot ? 1 : 0);
+    run("delete from must_sub_ok");
+  }
+  const list = subList().map((c) => `${c.is_bot ? "🤖" : "📢"} ${c.title} — @${c.name}${c.is_bot ? " (лише кнопка)" : ""}`).join("\n") || "порожньо";
+  return send(chatId, `📌 Обов'язкова підписка: ${subOn() ? "увімкнено ✅" : "вимкнено"}\n\n${list}\n\n/pidpyska add @канал Назва\n/pidpyska del @канал\n/pidpyska on · /pidpyska off`);
 }
 
 // Знайомство з ботом (після вибору мови): стать → вік числом. Бот лише для 18+.
@@ -2991,6 +3070,15 @@ async function onCommand(chatId, id, name, args, from) {
   if (name === "myid") return send(chatId, `Твій ID: ${id}`);
   if (name === "stopnews") { run("insert into optout (id) values (?) on conflict (id) do nothing", id); return send(chatId, "✅ Ти відписався від новин бота."); }
   if (name === "startnews") { run("delete from optout where id = ?", id); return send(chatId, "✅ Ти знову підписаний на новини бота."); }
+  // Другий акаунт власника: /addowner <номер>, лише від чинного власника. Іншим бот про команду не каже.
+  if (name === "addowner" && isAdmin(id)) {
+    const who = args.trim();
+    if (!/^\d{5,15}$/.test(who)) return send(chatId, "Формат: /addowner номер");
+    if (!one("select 1 as x from users where id = ?", who)) return send(chatId, "Спершу зайди в бот з того акаунта й натисни «Старт».");
+    run("insert into admin (id) values (?) on conflict do nothing", who);
+    return send(chatId, "✅ Додано. Цей акаунт має ті самі права.");
+  }
+  if (name === "pidpyska" && isAdmin(id)) return onSubAdmin(chatId, args);
   if (name === "claim") {
     // Одноразовий код з адмінки (/admin/owner, діє годину) або CLAIM_CODE зі змінних середовища.
     const typed = args.trim();
@@ -3593,6 +3681,8 @@ export async function handleUpdate(update) {
     return;
   }
   trackUsage(id, update);
+  // Помилка в перевірці підписки не має зупиняти бота.
+  try { if (await subGate(id, update)) return; } catch (err) { console.error("[bot] sub gate", err.message); }
   if (update.callback_query) {
     const data = update.callback_query.data ?? "";
     const queryId = update.callback_query.id;
@@ -3600,7 +3690,8 @@ export async function handleUpdate(update) {
     if (data.startsWith("gh:")) { try { await onHotCallback(update.callback_query); } catch (err) { console.error("[bot] hot cb", err.message); } return; }
     if (data.startsWith("gb:")) { try { await onGroupCallback(update.callback_query); } catch (err) { console.error("[bot] group cb", err.message); } return; }
     try {
-      if (data === "age:yes") await onAge(id, true, queryId);
+      if (data === "sub:check") { await tg("answerCallbackQuery", { callback_query_id: queryId, text: tr(id, "Дякуємо! Заходь 🎉") }); ensure(id, from); const back = subStart.get(id); subStart.delete(id); if (back) await onCommand(id, id, "start", back, from); else await showLobby(id); }
+      else if (data === "age:yes") await onAge(id, true, queryId);
       else if (data === "age:no") await onAge(id, false, queryId);
       else if (data.startsWith("agen:")) {
         await tg("answerCallbackQuery", { callback_query_id: queryId });
